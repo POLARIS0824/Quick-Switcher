@@ -50,298 +50,45 @@ function createMockElement(tagName) {
   return el;
 }
 
-test('prepareShortcutKeyObserver: skips injection on loading tabs and unhostable pages', async () => {
-  let executeScriptCalled = false;
-
-  const mockChrome = {
-    runtime: {},
-    scripting: {
-      executeScript(options, cb) {
-        executeScriptCalled = true;
-        cb();
-      }
-    }
-  };
-
-  function canHostSwitcherSurface(tab) {
-    if (!tab || typeof tab.id !== 'number' || typeof tab.windowId !== 'number') return false;
-    if (tab.status === 'loading') return false;
-    return Boolean(tab.url && !tab.url.startsWith('chrome://'));
-  }
-
-  function isTabSwitcherExtensionPageMessageTarget() {
-    return false;
-  }
-
-  const keyObserverInjectedTabIds = new Set();
-  const KEY_OBSERVER_FILES = ['content/key-observer.js'];
-
-  function prepareShortcutKeyObserver(tab) {
-    if (!tab || typeof tab.id !== 'number') {
-      return Promise.resolve(false);
-    }
-    if (tab.status === 'loading' || !canHostSwitcherSurface(tab)) {
-      return Promise.resolve(false);
-    }
-    if (isTabSwitcherExtensionPageMessageTarget(tab)) {
-      return Promise.resolve(true);
-    }
-    if (keyObserverInjectedTabIds.has(tab.id)) {
-      return Promise.resolve(true);
-    }
-    if (!mockChrome || !mockChrome.scripting || typeof mockChrome.scripting.executeScript !== 'function') {
-      return Promise.resolve(false);
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          resolve(false);
-        }
-      }, 50);
-      try {
-        mockChrome.scripting.executeScript({
-          target: { tabId: tab.id, allFrames: true },
-          files: KEY_OBSERVER_FILES
-        }, () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(true);
-        });
-      } catch (error) {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(false);
-        }
-      }
-    });
-  }
-
-  // 1. Loading tab should NOT call executeScript and resolve false immediately
-  const loadingTab = { id: 1, windowId: 1, status: 'loading', url: 'https://example.com' };
-  const loadingResult = await prepareShortcutKeyObserver(loadingTab);
-  assert.equal(loadingResult, false);
-  assert.equal(executeScriptCalled, false, 'executeScript must not be called for loading tab');
-
-  // 2. Unhostable tab (e.g. chrome://) should NOT call executeScript
-  const chromeTab = { id: 2, windowId: 1, status: 'complete', url: 'chrome://settings' };
-  const chromeResult = await prepareShortcutKeyObserver(chromeTab);
-  assert.equal(chromeResult, false);
-  assert.equal(executeScriptCalled, false, 'executeScript must not be called for unhostable tab');
-
-  // 3. Normal complete tab calls executeScript
-  const normalTab = { id: 3, windowId: 1, status: 'complete', url: 'https://example.com' };
-  const normalResult = await prepareShortcutKeyObserver(normalTab);
-  assert.equal(normalResult, true);
-  assert.equal(executeScriptCalled, true, 'executeScript should be called for normal ready tab');
+const { createBackgroundHarness } = require('./helpers/background-harness');
+test('production observer preparation skips loading and restricted tabs', async () => {
+  const h = createBackgroundHarness();
+  const prepare = h.run('prepareShortcutKeyObserver');
+  assert.equal(await prepare({ id: 1, windowId: 1, status: 'loading', url: 'https://example.com' }), false);
+  assert.equal(await prepare({ id: 2, windowId: 1, url: 'chrome://settings' }), false);
+  assert.equal(h.calls.injections.length, 0);
+  assert.equal(await prepare({ id: 3, windowId: 1, url: 'https://example.com' }), true);
+  assert.equal(h.calls.injections.length, 1);
 });
-
-test('prepareShortcutKeyObserver: enforces 50ms timeout when executeScript hangs', async () => {
-  const mockChrome = {
-    runtime: {},
-    scripting: {
-      executeScript(options, cb) {
-        // Deliberately never invoke cb (simulate Chrome hanging on document_idle)
-      }
-    }
-  };
-
-  function prepareShortcutKeyObserver(tab) {
-    if (!tab || typeof tab.id !== 'number') {
-      return Promise.resolve(false);
-    }
-    if (tab.status === 'loading') {
-      return Promise.resolve(false);
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          resolve(false);
-        }
-      }, 50);
-      try {
-        mockChrome.scripting.executeScript({
-          target: { tabId: tab.id, allFrames: true },
-          files: ['content/key-observer.js']
-        }, () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(true);
-        });
-      } catch (error) {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(false);
-        }
-      }
-    });
-  }
-
-  const start = Date.now();
-  const result = await prepareShortcutKeyObserver({ id: 10, windowId: 1, status: 'complete' });
-  const elapsed = Date.now() - start;
-
-  assert.equal(result, false, 'Should timeout and resolve false');
-  assert.ok(elapsed >= 40 && elapsed <= 150, `Elapsed time should be around 50ms, was ${elapsed}ms`);
+test('production observer preparation times out without cancelling the injection', async () => {
+  const h = createBackgroundHarness({ configure(chrome) { chrome.scripting.executeScript = () => {}; } });
+  const result = h.run('prepareShortcutKeyObserver')({ id: 10, windowId: 1, url: 'https://example.com' });
+  await h.tick(50);
+  assert.equal(await result, false);
 });
-
-test('openSwitcherInPopupWindow: concurrent calls create only one popup window', async () => {
-  let windowsCreateCallCount = 0;
-  let activeSwitcherPopupWindowId = null;
-  let activeSwitcherPopupTab = null;
-  let creatingSwitcherPopupWindowPromise = null;
-  const switcherPopupHostTabIds = new Set();
-
-  const mockChrome = {
-    runtime: {},
-    windows: {
-      create(options, cb) {
-        windowsCreateCallCount++;
-        // Simulate async window creation taking 20ms
-        setTimeout(() => {
-          cb({
-            id: 100,
-            tabs: [{ id: 500, windowId: 100 }]
-          });
-        }, 20);
-      }
-    }
-  };
-
-  function openSwitcherInPopupWindow(activeTab, tabList, items, context) {
-    const onUnavailable = () => {
-      if (context && typeof context.onUnavailable === 'function') {
-        context.onUnavailable();
-      }
-    };
-    if (!mockChrome || !mockChrome.windows || typeof mockChrome.windows.create !== 'function') {
-      onUnavailable();
-      return;
-    }
-    if (activeSwitcherPopupTab && typeof activeSwitcherPopupTab.id === 'number') {
-      context.onHostReady(activeSwitcherPopupTab);
-      return;
-    }
-    if (creatingSwitcherPopupWindowPromise) {
-      creatingSwitcherPopupWindowPromise.then((popupTab) => {
-        if (popupTab) {
-          context.onHostReady(popupTab);
-        } else {
-          onUnavailable();
-        }
-      });
-      return;
-    }
-
-    creatingSwitcherPopupWindowPromise = new Promise((resolve) => {
-      mockChrome.windows.create({
-        type: 'popup',
-        focused: true
-      }, (createdWindow) => {
-        creatingSwitcherPopupWindowPromise = null;
-        const popupTab = createdWindow && createdWindow.tabs && createdWindow.tabs[0];
-        if (!popupTab) {
-          resolve(null);
-          return;
-        }
-        activeSwitcherPopupWindowId = createdWindow.id;
-        activeSwitcherPopupTab = popupTab;
-        switcherPopupHostTabIds.add(popupTab.id);
-        resolve(popupTab);
-      });
-    });
-
-    creatingSwitcherPopupWindowPromise.then((popupTab) => {
-      if (popupTab) {
-        context.onHostReady(popupTab);
-      } else {
-        onUnavailable();
-      }
-    });
-  }
-
-  // Trigger 3 concurrent calls
-  const results = [];
-  const p1 = new Promise((resolve) => {
-    openSwitcherInPopupWindow({ id: 1, windowId: 1 }, [], [], {
-      onHostReady: (tab) => resolve(tab)
-    });
-  });
-  const p2 = new Promise((resolve) => {
-    openSwitcherInPopupWindow({ id: 1, windowId: 1 }, [], [], {
-      onHostReady: (tab) => resolve(tab)
-    });
-  });
-  const p3 = new Promise((resolve) => {
-    openSwitcherInPopupWindow({ id: 1, windowId: 1 }, [], [], {
-      onHostReady: (tab) => resolve(tab)
-    });
-  });
-
-  const [tab1, tab2, tab3] = await Promise.all([p1, p2, p3]);
-
-  assert.equal(windowsCreateCallCount, 1, 'chrome.windows.create must be called only ONCE');
-  assert.equal(tab1.id, 500);
-  assert.equal(tab2.id, 500);
-  assert.equal(tab3.id, 500);
-  assert.equal(activeSwitcherPopupWindowId, 100);
-
-  // Subsequent call should reuse active popup window without calling windows.create
-  let tab4Result = null;
-  openSwitcherInPopupWindow({ id: 1, windowId: 1 }, [], [], {
-    onHostReady: (tab) => { tab4Result = tab; }
-  });
-  assert.equal(windowsCreateCallCount, 1, 'Subsequent call must reuse active window');
-  assert.equal(tab4Result.id, 500);
+test('production popup creation is shared and reused', async () => {
+  let count = 0;
+  const h = createBackgroundHarness({ configure(chrome, clock) {
+    chrome.windows.create = (opts, cb) => { count++; clock.setTimeout(() => cb({ id: 100, tabs: [{ id: 500, windowId: 100 }] }), 20); };
+  }});
+  const open = h.run('openSwitcherInPopupWindow');
+  const request = () => new Promise(resolve => open({ id: 1, windowId: 1 }, [], [], { onHostReady: resolve }));
+  const pending = [request(), request(), request()];
+  await h.tick(20);
+  const results = await Promise.all(pending);
+  assert.equal(count, 1);
+  assert.ok(results.every(tab => tab.id === 500));
+  assert.equal((await request()).id, 500);
+  assert.equal(count, 1);
 });
-
-test('beginTabSwitcherOpening: in-flight opening tracks pending advances instead of duplicate pipelines', () => {
-  const tabSwitcherOpeningByWindowKey = new Map();
-  const TAB_SWITCHER_OPENING_GUARD_MS = 2000;
-
-  function beginTabSwitcherOpening(tab, source) {
-    const key = `window:${tab.windowId}`;
-    const now = Date.now();
-    const existing = tabSwitcherOpeningByWindowKey.get(key);
-    if (existing) {
-      if (existing.expiresAt > now) {
-        existing.pendingAdvanceCount = (existing.pendingAdvanceCount || 0) + 1;
-        return null;
-      }
-      tabSwitcherOpeningByWindowKey.delete(key);
-    }
-    const opening = {
-      key,
-      tabId: tab.id,
-      windowId: tab.windowId,
-      source: source || '',
-      startedAt: now,
-      expiresAt: now + TAB_SWITCHER_OPENING_GUARD_MS,
-      pendingAdvanceCount: 0
-    };
-    tabSwitcherOpeningByWindowKey.set(key, opening);
-    return opening;
-  }
-
+test('production opening guard queues advances', () => {
+  const h = createBackgroundHarness();
+  const begin = h.run('beginTabSwitcherOpening');
   const tab = { id: 10, windowId: 1 };
-  const firstOpening = beginTabSwitcherOpening(tab, 'cmd');
-  assert.ok(firstOpening, 'First call should return opening object');
-  assert.equal(firstOpening.pendingAdvanceCount, 0);
-
-  const secondOpening = beginTabSwitcherOpening(tab, 'cmd');
-  assert.equal(secondOpening, null, 'Second call while in flight must return null');
-  assert.equal(firstOpening.pendingAdvanceCount, 1, 'Pending advance count should increment to 1');
-
-  const thirdOpening = beginTabSwitcherOpening(tab, 'cmd');
-  assert.equal(thirdOpening, null, 'Third call while in flight must return null');
-  assert.equal(firstOpening.pendingAdvanceCount, 2, 'Pending advance count should increment to 2');
+  const opening = begin(tab, 'cmd');
+  assert.equal(begin(tab, 'cmd'), null);
+  assert.equal(begin(tab, 'cmd'), null);
+  assert.equal(opening.pendingAdvanceCount, 2);
 });
 
 test('content/panel.js: does not reject with page-not-focused when isBorrowedHost is true', () => {

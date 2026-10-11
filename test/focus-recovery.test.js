@@ -187,85 +187,24 @@ test('content/panel.js: catches exception if window.focus() throws in restricted
 /**
  * 2. Test fallback routing logic for 'page-not-focused'
  */
-test('background routing: handleOpenComplete routes page-not-focused to openSwitcherInPopupWindow', () => {
-  let popupWindowOpened = false;
-  let blindSwitched = false;
-
-  const activeTab = { id: 10, windowId: 1 };
-  const tabList = [activeTab, { id: 20, windowId: 1 }];
-  const items = tabList;
-
-  function openSwitcherInPopupWindow(tab, tabs, list, context) {
-    popupWindowOpened = true;
-  }
-
-  function blindSwitchToNextMostRecentTab(tab, source) {
-    blindSwitched = true;
-  }
-
-  // Simulating handleOpenComplete from background/main.js
-  const handleOpenComplete = (ok, reason) => {
-    if (ok === true) {
-      return;
-    }
-    if (reason === 'page-fullscreen' || reason === 'page-select-popup' || reason === 'page-not-focused') {
-      openSwitcherInPopupWindow(activeTab, tabList, items, {});
-      return;
-    }
-    blindSwitchToNextMostRecentTab(activeTab, 'test');
-  };
-
-  handleOpenComplete(false, 'page-not-focused');
-
-  assert.equal(popupWindowOpened, true, 'page-not-focused should trigger popup window fallback');
-  assert.equal(blindSwitched, false, 'page-not-focused should not blindly switch when popup can be shown');
+const { createBackgroundHarness } = require('./helpers/background-harness');
+test('production command routes an unfocused page to a popup', async () => {
+  const tabs = [{ id: 10, windowId: 1, active: true, url: 'https://example.com/1' }, { id: 20, windowId: 1, url: 'https://example.com/2' }];
+  const h = createBackgroundHarness({ tabs, configure(chrome) {
+    chrome.tabs.sendMessage = (id, request, cb) => cb(request.action === 'openTabSwitcherFromCommand'
+      ? { ok: false, reason: 'page-not-focused' } : { ok: true, advanced: false });
+    chrome.scripting.executeScript = (opts, cb) => cb([{ result: opts.target.tabId === 500 ? { ok: true } : { ok: false, reason: 'page-not-focused' } }]);
+  }});
+  await h.flush();
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+  assert.equal(h.calls.windows.length, 1);
+  assert.equal(h.calls.activations.length, 0);
 });
-
-/**
- * 3. Test blindSwitchToNextMostRecentTab results indexing fix
- */
-test('blindSwitchToNextMostRecentTab: correctly extracts tabQuery from results[2]', async () => {
-  let activatedTabId = null;
-
-  const activeTab = { id: 10, windowId: 1 };
-  const previousTab = { id: 20, windowId: 1, url: 'https://example.com/2' };
-  const allTabs = [activeTab, previousTab];
-
-  // Simulating background promise dependencies
-  const ensureTabSwitcherStateLoaded = async () => true;
-  const ensureSwitcherSettingsLoaded = async () => true; // results[1]
-  const queryAllTabs = async () => ({ tabs: allTabs }); // results[2]
-
-  const focusWindowAndActivateTab = (targetId, windowId, cb) => {
-    activatedTabId = targetId;
-    cb({ ok: true });
-  };
-
-  const getRecentTabsForSwitcher = (tabs, activeId) => {
-    return [activeTab, previousTab];
-  };
-  const getDefaultSwitcherSelectedIndex = (items, activeId) => {
-    return 1; // points to previousTab
-  };
-
-  await Promise.all([
-    ensureTabSwitcherStateLoaded().catch(() => null),
-    ensureSwitcherSettingsLoaded().catch(() => null),
-    queryAllTabs()
-  ]).then((results) => {
-    // Before fix: results[1] was read, which was boolean `true`, leading to undefined tabs
-    const tabQuery = results[2] || { error: 'unknown', tabs: [] };
-    assert.ok(Array.isArray(tabQuery.tabs), 'results[2] must be the queryAllTabs result containing tabs');
-    assert.equal(tabQuery.tabs.length, 2);
-
-    const tabList = tabQuery.tabs;
-    const currentActiveTab = tabList.find((item) => item && item.id === activeTab.id) || activeTab;
-    const items = getRecentTabsForSwitcher(tabList, currentActiveTab.id);
-    const target = items[getDefaultSwitcherSelectedIndex(items, currentActiveTab.id)];
-    if (target && typeof target.id === 'number') {
-      focusWindowAndActivateTab(target.id, target.windowId, () => {});
-    }
-  });
-
-  assert.equal(activatedTabId, 20, 'Should successfully switch to target tab');
+test('production blind switch reads tab query after settings dependency', async () => {
+  const h = createBackgroundHarness({ tabs: [{ id: 10, windowId: 1, active: true, url: 'https://example.com/1' }, { id: 20, windowId: 1, url: 'https://example.com/2' }] });
+  await h.flush();
+  await h.run('blindSwitchToNextMostRecentTab')({ id: 10, windowId: 1 }, 'test');
+  await h.flush();
+  assert.deepEqual(h.calls.activations, [20]);
 });

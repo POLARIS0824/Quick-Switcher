@@ -9,10 +9,31 @@
   const PRIORITY_CAPTURE_DELAY_MS = 90;
   const CAPTURE_HIDE_PAINT_WAIT_MS = 48;
   const CAPTURE_MIN_INTERVAL_MS = 650;
+  const CAPTURE_PAGE_RESPONSE_TIMEOUT_MS = 400;
   const CAPTURE_JPEG_QUALITY = 42;
   const CAPTURE_REASON_COMMAND_IMMEDIATE = 'command-immediate';
   const THUMBNAIL_TARGET_WIDTH = 320;
-  const THUMBNAIL_TARGET_HEIGHT = 200;
+  const THUMBNAIL_TARGET_HEIGHT = 180;
+
+  function waitForCapturePageResponse(promise, fallback, onLateResponse) {
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(fallback), CAPTURE_PAGE_RESPONSE_TIMEOUT_MS);
+      Promise.resolve(promise).then(value => {
+        if (settled) {
+          if (onLateResponse) Promise.resolve().then(() => onLateResponse(value)).catch(() => {});
+          return;
+        }
+        finish(value);
+      }, () => finish(fallback));
+    });
+  }
 
   function arrayBufferToBase64(buffer) {
     let binary = '';
@@ -63,6 +84,8 @@
         }
         return source;
       }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
       context.drawImage(
         bitmap,
         cropX,
@@ -134,6 +157,11 @@
     const isTabSwitcherOpeningForCapture = typeof options.isTabSwitcherOpeningForCapture === 'function'
       ? options.isTabSwitcherOpeningForCapture
       : () => false;
+
+    const getTabCaptureGeneration = typeof options.getTabCaptureGeneration === 'function'
+      ? options.getTabCaptureGeneration : () => 0;
+    const getWindowCaptureGeneration = typeof options.getWindowCaptureGeneration === 'function'
+      ? options.getWindowCaptureGeneration : () => 0;
 
     const thumbnailTimersByTabId = new Map();
     const thumbnailPriorityByTabId = new Map();
@@ -307,7 +335,11 @@
 
     function isSwitcherThumbnailCaptureSkippedReason(reason) {
       const text = String(reason || '').toLowerCase();
-      return text === 'tab-switcher-open' ||
+      return text === 'capture-in-progress' ||
+             text === 'capture-page-timeout' ||
+             text === 'capture-interrupted' ||
+             text === 'tab-changed-during-capture' ||
+             text === 'tab-switcher-open' ||
              text === 'switcher-opening-guard' ||
              text.includes('opening-guard') ||
              text === 'tab-became-inactive' ||
@@ -377,15 +409,6 @@
       });
     }
 
-    function withTabSwitcherHiddenForCapture(tab, capture) {
-      const runCapture = typeof capture === 'function' ? capture : () => Promise.resolve(false);
-      return setTabSwitcherCaptureVisibility(tab, true)
-        .catch(() => false)
-        .then(() => waitForTabSwitcherCapturePaint())
-        .then(() => runCapture())
-        .finally(() => setTabSwitcherCaptureVisibility(tab, false));
-    }
-
     function clearScheduledSwitcherThumbnailCapture(tabId) {
       if (typeof tabId !== 'number') {
         return;
@@ -404,8 +427,8 @@
       if (isTabSwitcherOpeningForCapture(tab)) {
         return Promise.resolve('switcher-opening-guard');
       }
-      return getOpenTabSwitcherState(tab)
-        .then((state) => (state && state.open === true ? 'tab-switcher-open' : ''))
+      return waitForCapturePageResponse(getOpenTabSwitcherState(tab), null)
+        .then((state) => (state === null ? 'capture-page-timeout' : state && state.open === true ? 'tab-switcher-open' : ''))
         .catch(() => '');
     }
 
@@ -417,13 +440,7 @@
       if (!existingState || existingState.status !== 'ok' || !existingState.dataUrl) {
         markSwitcherThumbnailStatus(tab, 'pending', reason, '');
       }
-      const runCapture = () => waitForSwitcherThumbnailCaptureSlot()
-        .then(() => captureSwitcherThumbnailForTab(tab, reason));
-      const queued = thumbnailCaptureChain
-        .catch(() => false)
-        .then(runCapture);
-      thumbnailCaptureChain = queued.catch(() => false);
-      return queued;
+      return captureSwitcherThumbnailForTab(tab, reason);
     }
 
     function verifyTabIsActiveInWindow(tabId, windowId) {
@@ -510,144 +527,104 @@
       });
     }
 
-    function captureSwitcherThumbnailForTab(tab, reason) {
-      const tabId = tab && typeof tab.id === 'number' ? tab.id : null;
-      clearScheduledSwitcherThumbnailCapture(tabId);
-      if (typeof tabId !== 'number') {
-        logSwitcherThumbnailCaptureFailure(tab, 'invalid-tab', reason);
-        return Promise.resolve(false);
-      }
-      if (!chromeApi || !chromeApi.tabs || typeof chromeApi.tabs.captureVisibleTab !== 'function') {
-        logSwitcherThumbnailCaptureFailure(tab, 'capture-api-unavailable', reason);
-        return Promise.resolve(false);
-      }
-      const captureResolvedTab = (resolvedTab) => new Promise((resolve) => {
-        const failureReason = getSwitcherThumbnailCaptureFailureReason(resolvedTab);
-        if (failureReason) {
-          logSwitcherThumbnailCaptureFailure(resolvedTab || tab, failureReason, reason);
-          resolve(false);
-          return;
+    let captureSequence = 0;
+    async function captureSwitcherThumbnailNow(tab, reason) {
+      const tabId = tab && tab.id;
+      let resolvedTab = tab;
+      let captureToken = '';
+      let expiresAt = 0;
+      const fail = failure => {
+        logSwitcherThumbnailCaptureFailure(resolvedTab || tab, failure, reason);
+        return false;
+      };
+      try {
+        if (typeof tabId !== 'number') return fail('invalid-tab');
+        if (!chromeApi || !chromeApi.tabs || typeof chromeApi.tabs.captureVisibleTab !== 'function') return fail('capture-api-unavailable');
+        if (typeof chromeApi.tabs.get === 'function') {
+          resolvedTab = await new Promise(resolve => chromeApi.tabs.get(tabId, fresh =>
+            resolve(chromeApi.runtime && chromeApi.runtime.lastError ? null : fresh)));
         }
-        if (!resolvedTab || resolvedTab.active !== true) {
-          logSwitcherThumbnailCaptureFailure(resolvedTab || tab, 'inactive-tab', reason);
-          resolve(false);
-          return;
-        }
-        const captureWindowId = resolvedTab && typeof resolvedTab.windowId === 'number'
-          ? resolvedTab.windowId
-          : (tab && typeof tab.windowId === 'number' ? tab.windowId : null);
-        if (typeof captureWindowId !== 'number') {
-          logSwitcherThumbnailCaptureFailure(resolvedTab || tab, 'invalid-tab', reason);
-          resolve(false);
-          return;
-        }
-        verifyTabIsActiveInWindow(tabId, captureWindowId).then((isActiveInWindow) => {
-          if (!isActiveInWindow) {
-            logSwitcherThumbnailCaptureFailure(resolvedTab || tab, 'inactive-tab', reason);
-            resolve(false);
-            return;
-          }
-          shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(resolvedTab, reason).then((skipReason) => {
-            if (skipReason) {
-              logSwitcherThumbnailCaptureFailure(resolvedTab, skipReason, reason);
-              resolve(false);
-              return;
+        const failure = getSwitcherThumbnailCaptureFailureReason(resolvedTab);
+        if (failure) return fail(failure);
+        const windowId = resolvedTab.windowId;
+        const url = getResolvedTabUrl(resolvedTab);
+        const generation = getTabCaptureGeneration(tabId);
+        const windowGeneration = getWindowCaptureGeneration(windowId);
+        const captureChanged = () => getTabCaptureGeneration(tabId) !== generation ||
+          getWindowCaptureGeneration(windowId) !== windowGeneration;
+        if (!resolvedTab.active || !await verifyTabIsActiveInWindow(tabId, windowId)) return fail('inactive-tab');
+        const skip = await shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(resolvedTab, reason);
+        if (skip) return fail(skip);
+        const token = `${Date.now()}-${++captureSequence}`;
+        const timeout = { ok: false, reason: 'capture-page-timeout' };
+        const guard = await waitForCapturePageResponse(
+          setTabSwitcherCaptureVisibility(resolvedTab, true, token, true), timeout,
+          lateGuard => {
+            // A delayed page can acquire a lease after the queue has moved on.
+            // Release only this token; the document guard preserves newer leases.
+            if (lateGuard && lateGuard.ok === true && !lateGuard.skipped) {
+              return waitForCapturePageResponse(setTabSwitcherCaptureVisibility(resolvedTab, false, token, false), timeout);
             }
-            lastCaptureAt = Date.now();
-            withTabSwitcherHiddenForCapture(resolvedTab, () => new Promise((captureResolve) => {
-              try {
-                chromeApi.tabs.captureVisibleTab(captureWindowId, {
-                  format: 'jpeg',
-                  quality: CAPTURE_JPEG_QUALITY
-                }, (dataUrl) => {
-                  if (chromeApi.runtime && chromeApi.runtime.lastError) {
-                    captureResolve({
-                      ok: false,
-                      reason: chromeApi.runtime.lastError.message || 'capture-visible-tab-failed'
-                    });
-                    return;
-                  }
-                  captureResolve({
-                    ok: true,
-                    dataUrl
-                  });
-                });
-              } catch (error) {
-                captureResolve({
-                  ok: false,
-                  reason: error && error.message ? error.message : 'capture-visible-tab-threw'
-                });
-              }
-            })).then((captureResult) => {
-              if (!captureResult || captureResult.ok !== true) {
-                logSwitcherThumbnailCaptureFailure(
-                  resolvedTab,
-                  captureResult && captureResult.reason ? captureResult.reason : 'capture-visible-tab-failed',
-                  reason
-                );
-                resolve(false);
-                return;
-              }
-              verifyCapturedTabStillActive(tabId, resolvedTab, captureWindowId).then((freshTab) => {
-                if (!freshTab) {
-                  logSwitcherThumbnailCaptureFailure(resolvedTab, 'tab-became-inactive', reason);
-                  resolve(false);
-                  return;
-                }
-                prepareSwitcherThumbnailDataUrl(captureResult.dataUrl).then((thumbnailDataUrl) => {
-                  if (!thumbnailDataUrl || !tracker || typeof tracker.setThumbnail !== 'function') {
-                    logSwitcherThumbnailCaptureFailure(resolvedTab, 'empty-thumbnail-data', reason);
-                    resolve(false);
-                    return;
-                  }
-                  const didSet = tracker.setThumbnail(freshTab.id, thumbnailDataUrl, Date.now(), {
-                    url: getResolvedTabUrl(freshTab)
-                  });
-                  if (didSet) {
-                    schedulePersistState();
-                    if (isSwitcherCommandCaptureReason(reason)) {
-                      postTabSwitcherThumbnailUpdate(freshTab, {
-                        tabId: freshTab.id,
-                        url: getResolvedTabUrl(freshTab),
-                        thumbnail: thumbnailDataUrl,
-                        thumbnailStatus: 'ok',
-                        thumbnailReason: ''
-                      }).catch(() => {});
-                    }
-                  } else {
-                    logSwitcherThumbnailCaptureFailure(resolvedTab, 'thumbnail-cache-rejected', reason);
-                  }
-                  resolve(Boolean(didSet));
-                }).catch(() => {
-                  logSwitcherThumbnailCaptureFailure(resolvedTab, 'prepare-thumbnail-failed', reason);
-                  resolve(false);
-                });
-              });
-            }).catch(() => {
-              logSwitcherThumbnailCaptureFailure(resolvedTab, 'capture-visible-tab-failed', reason);
-              resolve(false);
+          });
+        if (!guard || guard.ok !== true) return fail(guard && guard.reason || 'capture-guard-unavailable');
+        if (guard.skipped) return fail(guard.reason || 'tab-switcher-open');
+        captureToken = token;
+        expiresAt = guard.expiresAt;
+        if (!Number.isFinite(expiresAt)) return fail('capture-guard-unavailable');
+        if (guard.hiddenExistingHost) await waitForTabSwitcherCapturePaint();
+        if (Date.now() >= expiresAt) return fail('capture-guard-expired');
+        // Check visibility and URL again after the asynchronous guard/paint hops.
+        const before = await verifyCapturedTabStillActive(tabId, resolvedTab, windowId);
+        if (!before || getResolvedTabUrl(before) !== url || before.status === 'loading' || captureChanged()) return fail('tab-changed-during-capture');
+        lastCaptureAt = Date.now();
+        const image = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve({ ok: false, reason: 'capture-guard-expired' }), Math.max(0, expiresAt - Date.now()));
+          try {
+            chromeApi.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: CAPTURE_JPEG_QUALITY }, dataUrl => {
+              const error = chromeApi.runtime && chromeApi.runtime.lastError;
+              clearTimeout(timer);
+              resolve(error ? { ok: false, reason: error.message || 'capture-visible-tab-failed' } : { ok: true, dataUrl });
             });
-          }).catch(() => {
-            logSwitcherThumbnailCaptureFailure(resolvedTab, 'tab-switcher-open-state-failed', reason);
-            resolve(false);
-          });
+          } catch (error) { clearTimeout(timer); resolve({ ok: false, reason: 'capture-visible-tab-failed' }); }
         });
-      });
-      if (typeof chromeApi.tabs.get !== 'function') {
-        return captureResolvedTab(tab);
-      }
-      return new Promise((resolve) => {
-        chromeApi.tabs.get(tabId, (freshTab) => {
-          if (chromeApi.runtime && chromeApi.runtime.lastError) {
-            logSwitcherThumbnailCaptureFailure(tab, chromeApi.runtime.lastError.message || 'tabs-get-failed', reason);
-            resolve(false);
-            return;
+        // A panel can open while Chrome is taking the screenshot. Only an
+        // uninterrupted document lease proves these pixels exclude the panel.
+        const release = await waitForCapturePageResponse(
+          setTabSwitcherCaptureVisibility(resolvedTab, false, captureToken, false), timeout);
+        captureToken = '';
+        if (!release || release.ok !== true) return fail(release && release.reason || 'capture-guard-unavailable');
+        if (release.captureWasActive !== true) return fail('capture-interrupted');
+        if (!image.ok) return fail(image.reason);
+        const thumbnail = await prepareSwitcherThumbnailDataUrl(image.dataUrl);
+        const fresh = await verifyCapturedTabStillActive(tabId, resolvedTab, windowId);
+        if (Date.now() >= expiresAt) return fail('capture-guard-expired');
+        if (!fresh || getResolvedTabUrl(fresh) !== url || fresh.status === 'loading' || captureChanged()) return fail('tab-changed-during-capture');
+        if (!thumbnail || !tracker || typeof tracker.setThumbnail !== 'function') return fail('empty-thumbnail-data');
+        const didSet = tracker.setThumbnail(tabId, thumbnail, Date.now(), { url });
+        if (!didSet) return fail('thumbnail-cache-rejected');
+        schedulePersistState();
+        if (isSwitcherCommandCaptureReason(reason)) {
+          postTabSwitcherThumbnailUpdate(fresh, { tabId, url, thumbnail, thumbnailStatus: 'ok', thumbnailReason: '' }).catch(() => {});
+        }
+        return true;
+      } catch (error) { return fail('capture-visible-tab-failed'); }
+      finally {
+        if (captureToken) {
+          try {
+            await waitForCapturePageResponse(setTabSwitcherCaptureVisibility(resolvedTab, false, captureToken, false), null);
           }
-          captureResolvedTab(freshTab || tab).then(resolve).catch(() => {
-            resolve(false);
-          });
-        });
-      });
+          catch (error) { /* The document-side expiry also restores visibility. */ }
+        }
+      }
+    }
+
+    function captureSwitcherThumbnailForTab(tab, reason) {
+      clearScheduledSwitcherThumbnailCapture(tab && tab.id);
+      const queued = thumbnailCaptureChain.catch(() => false)
+        .then(() => waitForSwitcherThumbnailCaptureSlot())
+        .then(() => captureSwitcherThumbnailNow(tab, reason));
+      thumbnailCaptureChain = queued.catch(() => false);
+      return queued;
     }
 
     function scheduleSwitcherThumbnailCapture(tab, reason) {

@@ -47,6 +47,7 @@ function createKeyObserverSandbox(initialTime = 10000) {
 
   const mockChrome = {
     runtime: {
+      id: 'mock-id',
       onMessage: {
         addListener(listener) {
           runtimeMessageListener = listener;
@@ -79,12 +80,21 @@ function createKeyObserverSandbox(initialTime = 10000) {
     Number,
     Boolean,
     Object,
+    URL,
     console
   });
 
   vm.runInContext(KEY_OBSERVER_CODE, context);
 
   return {
+    reinject() { vm.runInContext(KEY_OBSERVER_CODE, context); },
+    runtime() { return mockWindow._quickswitch_shortcut_key_observer_2026_unique_; },
+    replaceContext() {
+      mockChrome.runtime.id = undefined;
+      context.chrome = { runtime: { ...mockChrome.runtime, id: 'mock-id' } };
+      vm.runInContext(KEY_OBSERVER_CODE, context);
+    },
+    listenerCount(type) { return (eventListeners.get(type) || []).length; },
     setTime(t) {
       currentTime = t;
     },
@@ -258,6 +268,7 @@ function createPageBridgeSandbox(initialTime = 10000) {
   const eventListeners = new Map();
   const sentMessages = [];
   let runtimeMessageListener = null;
+  let portMessageListener = null;
 
   const mockWindow = {
     location: { href: 'chrome-extension://mock-id/pages/switcher-host.html' },
@@ -282,7 +293,7 @@ function createPageBridgeSandbox(initialTime = 10000) {
       },
       connect: () => ({
         postMessage: () => {},
-        onMessage: { addListener: () => {} },
+        onMessage: { addListener: fn => { portMessageListener = fn; } },
         onDisconnect: { addListener: () => {} }
       }),
       sendMessage(message, callback) {
@@ -314,9 +325,11 @@ function createPageBridgeSandbox(initialTime = 10000) {
     Number,
     Boolean,
     Object,
+    URL,
     console
   });
 
+  vm.runInContext(KEY_OBSERVER_CODE, context);
   vm.runInContext(PAGE_BRIDGE_CODE, context);
 
   return {
@@ -334,6 +347,7 @@ function createPageBridgeSandbox(initialTime = 10000) {
       const list = eventListeners.get('keyup') || [];
       list.forEach((fn) => fn(Object.assign({ isTrusted: true }, event)));
     },
+    receivePortMessage(request) { portMessageListener(request); },
     receiveRuntimeMessage(request) {
       let responseResult = null;
       if (runtimeMessageListener) {
@@ -351,7 +365,7 @@ function createPageBridgeSandbox(initialTime = 10000) {
 // TEST SUITE 1: content/key-observer.js - 历史按键释放回放漏洞 (Replay Window Bug)
 // ============================================================================
 
-test('[Bug Reproduction 1.1] content/key-observer.js: holding Alt+Q must NOT commit switch using Alt release from 2000ms ago', () => {
+test('[Regression 1.1] content/key-observer.js: holding Alt+Q must NOT commit switch using Alt release from 2000ms ago', () => {
   const sandbox = createKeyObserverSandbox(10000);
 
   // Step 1: User released Alt 2000ms ago (e.g. from previous tab switch or Alt+Tab)
@@ -380,15 +394,15 @@ test('[Bug Reproduction 1.1] content/key-observer.js: holding Alt+Q must NOT com
   assert.equal(
     releaseMessages.length,
     0,
-    `\n❌ [BUG REPRODUCED in key-observer.js]` +
+    `\n❌ [REGRESSION FAILED in key-observer.js]` +
     `\n  Reason: An Alt release from 2000ms ago (before commandStartedAt = ${commandStartedAt})` +
-    `\n  was erroneously matched because (startedAt - observedAt) <= 5000ms is allowed!` +
+    `\n  was erroneously matched because (startedAt - observedAt) exceeded the 80ms pre-command drift limit.` +
     `\n  Result: The tab switcher commits and switches the tab immediately even though Alt is held down!` +
     `\n  Sent message: ${JSON.stringify(releaseMessages[0])}\n`
   );
 });
 
-test('[Bug Reproduction 1.2] content/key-observer.js: background broadcast to other open tabs must NOT trigger switch from stale release', () => {
+test('[Regression 1.2] content/key-observer.js: background broadcast to other open tabs must NOT trigger switch from stale release', () => {
   // Simulates an inactive tab that observed an Alt keyup 3 seconds ago
   const sandboxOtherTab = createKeyObserverSandbox(5000);
   sandboxOtherTab.dispatchKeydown({ key: 'Alt', code: 'AltLeft' });
@@ -414,14 +428,14 @@ test('[Bug Reproduction 1.2] content/key-observer.js: background broadcast to ot
   assert.equal(
     releaseMessages.length,
     0,
-    `\n❌ [BUG REPRODUCED in key-observer.js (Multi-Tab Broadcast)]` +
+    `\n❌ [REGRESSION FAILED in key-observer.js (Multi-Tab Broadcast)]` +
     `\n  Reason: An inactive tab answered the broadcast using its own 3s-old Alt release!` +
     `\n  Result: The background commits the active switcher due to an unrelated tab's stale event.` +
     `\n  Sent message: ${JSON.stringify(releaseMessages[0])}\n`
   );
 });
 
-test('[Bug Reproduction 1.3] content/key-observer.js: release occurred 400ms before commandStartedAt must NOT be accepted while holding', () => {
+test('[Regression 1.3] content/key-observer.js: release occurred 400ms before commandStartedAt must NOT be accepted while holding', () => {
   const sandbox = createKeyObserverSandbox(10000);
 
   // Alt release happened 400ms before shortcut triggered
@@ -446,7 +460,7 @@ test('[Bug Reproduction 1.3] content/key-observer.js: release occurred 400ms bef
   assert.equal(
     releaseMessages.length,
     0,
-    `\n❌ [BUG REPRODUCED in key-observer.js]` +
+    `\n❌ [REGRESSION FAILED in key-observer.js]` +
     `\n  Reason: Alt release 400ms prior to command was treated as current release.` +
     `\n  Sent message: ${JSON.stringify(releaseMessages[0])}\n`
   );
@@ -456,7 +470,7 @@ test('[Bug Reproduction 1.3] content/key-observer.js: release occurred 400ms bef
 // TEST SUITE 2: pages/switcher-host.js - 独立弹窗500ms强制超时提交漏洞 (Popup Host Bug)
 // ============================================================================
 
-test('[Bug Reproduction 2.1] pages/switcher-host.js: popup window must NOT force-commit after 500ms when user holds Alt+Q', () => {
+test('[Regression 2.1] pages/switcher-host.js: popup window must NOT force-commit after 500ms when user holds Alt+Q', () => {
   const sandbox = createSwitcherHostSandbox(10000);
 
   // User opened Alt+Q on a restricted page (e.g. chrome://newtab).
@@ -474,7 +488,7 @@ test('[Bug Reproduction 2.1] pages/switcher-host.js: popup window must NOT force
   assert.equal(
     commitCount,
     0,
-    `\n❌ [BUG REPRODUCED in switcher-host.js]` +
+    `\n❌ [REGRESSION FAILED in switcher-host.js]` +
     `\n  Reason: After 500ms without receiving keydown (which is normal in Windows because Alt doesn't auto-repeat),` +
     `\n  switcher-host.js assumed a "lost release" and forcefully committed the tab switch!` +
     `\n  Logged reasons: ${JSON.stringify(commitReasons)}` +
@@ -482,7 +496,7 @@ test('[Bug Reproduction 2.1] pages/switcher-host.js: popup window must NOT force
   );
 });
 
-test('[Bug Reproduction 2.2] pages/switcher-host.js: popup window must NOT force-commit after 1000ms while holding Alt+Q', () => {
+test('[Regression 2.2] pages/switcher-host.js: popup window must NOT force-commit after 1000ms while holding Alt+Q', () => {
   const sandbox = createSwitcherHostSandbox(10000);
 
   // Advance time by 1000ms with no key events
@@ -491,7 +505,7 @@ test('[Bug Reproduction 2.2] pages/switcher-host.js: popup window must NOT force
   assert.equal(
     sandbox.getCommitCallCount(),
     0,
-    `\n❌ [BUG REPRODUCED in switcher-host.js]` +
+    `\n❌ [REGRESSION FAILED in switcher-host.js]` +
     `\n  Reason: Holding Alt+Q for 1 second triggered premature switch commit.` +
     `\n  Logged reasons: ${JSON.stringify(sandbox.getCommitReasons())}\n`
   );
@@ -501,7 +515,7 @@ test('[Bug Reproduction 2.2] pages/switcher-host.js: popup window must NOT force
 // TEST SUITE 3: pages/page-bridge.js - 同样的5秒历史按键释放回放漏洞
 // ============================================================================
 
-test('[Bug Reproduction 3.1] pages/page-bridge.js: holding Alt+Q must NOT commit using Alt release from 2500ms ago', () => {
+test('[Regression 3.1] pages/page-bridge.js: holding Alt+Q must NOT commit using Alt release from 2500ms ago', () => {
   const sandbox = createPageBridgeSandbox(10000);
 
   // Step 1: Stale keydown and release 2500ms ago
@@ -527,9 +541,9 @@ test('[Bug Reproduction 3.1] pages/page-bridge.js: holding Alt+Q must NOT commit
   assert.equal(
     releaseMessages.length,
     0,
-    `\n❌ [BUG REPRODUCED in page-bridge.js]` +
-    `\n  Reason: page-bridge.js also contains the 5-second replay window bug!` +
-    `\n  (startedAt - observedAt) <= 5000ms accepted an Alt release from 2500ms ago.` +
+    `\n❌ [REGRESSION FAILED in page-bridge.js]` +
+    `\n  Reason: The extension-page observer must reject stale releases.` +
+    `\n  An Alt release from 2500ms ago must not be replayed.` +
     `\n  Sent message: ${JSON.stringify(releaseMessages[0])}\n`
   );
 });
@@ -538,7 +552,7 @@ test('[Bug Reproduction 3.1] pages/page-bridge.js: holding Alt+Q must NOT commit
 // TEST SUITE 4: 触发键与修饰键分离行为测试 (Key Release Separation & Repeat)
 // ============================================================================
 
-test('[Bug Reproduction 1.4] content/key-observer.js: releasing trigger key Q while holding Alt must NOT trigger Alt release', () => {
+test('[Regression 1.4] content/key-observer.js: releasing trigger key Q while holding Alt must NOT trigger Alt release', () => {
   const sandbox = createKeyObserverSandbox(10000);
 
   // User previously pressed Alt 1500ms ago
@@ -567,12 +581,12 @@ test('[Bug Reproduction 1.4] content/key-observer.js: releasing trigger key Q wh
   assert.equal(
     releaseMessages.length,
     0,
-    `\n❌ [BUG REPRODUCED in key-observer.js]` +
+    `\n❌ [REGRESSION FAILED in key-observer.js]` +
     `\n  Reason: Releasing the trigger key 'Q' while keeping 'Alt' held committed the switch because old Alt was replayed!`
   );
 });
 
-test('[Bug Reproduction 2.3] pages/switcher-host.js: user holding Alt and tapping Q multiple times must NOT be interrupted by 500ms timeout', () => {
+test('[Regression 2.3] pages/switcher-host.js: user holding Alt and tapping Q multiple times must NOT be interrupted by 500ms timeout', () => {
   const sandbox = createSwitcherHostSandbox(10000);
 
   // User holds Alt and presses Q every 300ms to cycle through tabs
@@ -590,7 +604,7 @@ test('[Bug Reproduction 2.3] pages/switcher-host.js: user holding Alt and tappin
   assert.equal(
     sandbox.getCommitCallCount(),
     0,
-    `\n❌ [BUG REPRODUCED in switcher-host.js]` +
+    `\n❌ [REGRESSION FAILED in switcher-host.js]` +
     `\n  Reason: User is holding Alt, but 500ms timeout forced commit prematurely.`
   );
 });
@@ -702,3 +716,37 @@ test('[Sanity Check 5.4] content/key-observer.js: quick tap where Chrome consume
 });
 
 
+
+
+test('observer reinjection preserves buffered releases and installs listeners once', () => {
+  const sandbox = createKeyObserverSandbox();
+  const original = sandbox.runtime();
+  sandbox.dispatchKeydown({ key: 'Alt', altKey: true });
+  sandbox.advanceTime(10);
+  sandbox.dispatchKeyup({ key: 'Alt', altKey: false });
+  sandbox.reinject();
+  assert.equal(sandbox.runtime(), original);
+  assert.equal(sandbox.listenerCount('keydown'), 1);
+  assert.equal(sandbox.listenerCount('keyup'), 1);
+  sandbox.receiveRuntimeMessage({ action: 'armTabSwitcherShortcutRelease', keys: ['Alt'], commandStartedAt: 10000 });
+  assert.equal(sandbox.getSentMessages().length, 1);
+});
+test('disposed and invalidated observers are replaced', () => {
+  const sandbox = createKeyObserverSandbox();
+  const original = sandbox.runtime();
+  sandbox.replaceContext();
+  assert.equal(original.isAlive(), false);
+  assert.notEqual(sandbox.runtime(), original);
+  assert.equal(sandbox.runtime().isAlive(), true);
+  sandbox.runtime().cleanup();
+  sandbox.reinject();
+  assert.equal(sandbox.listenerCount('keyup'), 1);
+});
+test('extension port delegates arm to the shared observer without duplicate relays', () => {
+  const sandbox = createPageBridgeSandbox();
+  sandbox.dispatchKeyup({ key: 'Alt', altKey: false });
+  sandbox.advanceTime(10);
+  sandbox.receivePortMessage({ action: 'armTabSwitcherShortcutRelease', keys: ['Alt'], commandStartedAt: 10000 });
+  const relays = sandbox.getSentMessages().filter(item => item.message.action === 'notifyTabSwitcherShortcutModifierReleased');
+  assert.equal(relays.length, 1);
+});

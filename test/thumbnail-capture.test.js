@@ -69,7 +69,7 @@ function createPipeline(chromeApi, tracker) {
     tracker,
     getResolvedTabUrl: (tab) => (tab && tab.url) || '',
     shouldTrackSwitcherTab: (tab) => Boolean(tab && typeof tab.id === 'number' && tab.url),
-    setTabSwitcherCaptureVisibility: () => Promise.resolve(false),
+    setTabSwitcherCaptureVisibility: () => Promise.resolve({ ok: true, expiresAt: Date.now() + 2000, hiddenExistingHost: false, captureWasActive: true }),
     getOpenTabSwitcherState: () => Promise.resolve({ ok: true, open: false }),
     postTabSwitcherThumbnailUpdate: () => Promise.resolve(false),
     schedulePersistState: () => {},

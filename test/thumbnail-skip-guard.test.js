@@ -12,7 +12,7 @@ function createPipeline(options) {
     tracker: opts.tracker || null,
     getResolvedTabUrl: (tab) => (tab && tab.url) || '',
     shouldTrackSwitcherTab: (tab) => Boolean(tab && typeof tab.id === 'number' && tab.url),
-    setTabSwitcherCaptureVisibility: () => Promise.resolve(false),
+    setTabSwitcherCaptureVisibility: () => Promise.resolve({ ok: true, expiresAt: Date.now() + 2000, hiddenExistingHost: false, captureWasActive: true }),
     getOpenTabSwitcherState: typeof opts.getOpenTabSwitcherState === 'function'
       ? opts.getOpenTabSwitcherState
       : () => Promise.resolve({ ok: true, open: false }),
@@ -190,41 +190,17 @@ test('actual capture failure still records failed or restricted status', async (
   assert.equal(state11.status, 'restricted', 'chrome:// permission error must record restricted status');
 });
 
-test('reportTabVisible with reason panel does not schedule thumbnail capture', () => {
-  let scheduledTab = null;
-  let scheduledReason = null;
-  const mockScheduleSwitcherThumbnailCapture = (tab, reason) => {
-    scheduledTab = tab;
-    scheduledReason = reason;
-  };
-
-  let recordedTab = null;
-  const mockRecordRecentSwitcherTab = (tab, at) => {
-    recordedTab = tab;
-  };
-
-  // Simulate background message handler logic for reportTabVisible
-  function handleReportTabVisible(senderTab, request) {
-    if (senderTab && typeof senderTab.id === 'number') {
-      const at = Number(request && request.at);
-      const reportedAt = Number.isFinite(at) ? at : Date.now();
-      if (!request || request.reason !== 'panel') {
-        mockRecordRecentSwitcherTab(senderTab, reportedAt);
-        mockScheduleSwitcherThumbnailCapture(senderTab, 'visible');
-      }
-    }
-  }
-
-  // 1. With reason: 'panel'
-  const senderTab = { id: 42, windowId: 1, url: 'https://example.com' };
-  handleReportTabVisible(senderTab, { action: 'reportTabVisible', reason: 'panel', at: 12345 });
-
-  assert.equal(recordedTab, null, 'MRU/recentTab must not be recorded for reason panel');
-  assert.equal(scheduledTab, null, 'Thumbnail capture must not be scheduled for reason panel');
-
-  // 2. With reason: other / undefined
-  handleReportTabVisible(senderTab, { action: 'reportTabVisible', at: 12346 });
-  assert.equal(recordedTab.id, 42, 'MRU/recentTab should be recorded for normal visible reports');
-  assert.equal(scheduledTab.id, 42, 'Thumbnail capture should be scheduled for normal visible reports');
-  assert.equal(scheduledReason, 'visible');
+const { createBackgroundHarness } = require('./helpers/background-harness');
+test('production panel visibility report preserves MRU and avoids captures', async () => {
+  const tab = { id: 42, windowId: 1, active: true, url: 'https://example.com' };
+  const h = createBackgroundHarness({ tabs: [tab] });
+  await h.flush();
+  const before = JSON.stringify(h.run('recentTabTracker.exportState().stack'));
+  await h.message({ action: 'reportTabVisible', reason: 'panel', at: 12345 }, { tab });
+  await h.tick(300);
+  assert.equal(h.calls.captures.length, 0);
+  assert.equal(JSON.stringify(h.run('recentTabTracker.exportState().stack')), before);
+  await h.message({ action: 'reportTabVisible', at: 12346 }, { tab });
+  await h.tick(300);
+  assert.equal(h.calls.captures.length, 1);
 });

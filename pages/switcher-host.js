@@ -25,7 +25,6 @@
   let pendingModifierRelease = false;
   let didCloseWindow = false;
   let didAttemptLostReleaseCommit = false;
-  let lostFocusAfterOpen = false;
 
   // Transition-only lines: the handful a flick produces are enough to audit
   // the commit decision in the popup window's DevTools console.
@@ -63,7 +62,7 @@
 
   // One-shot commit through the panel's own shortcut-release path; the
   // panel's didRequestSwitch guard makes repeated calls harmless when the
-  // page-bridge replay or the panel's own keyup handler already committed.
+  // observer replay or the panel's own keyup handler already committed.
   function commitOpenPanel(reason) {
     if (didAttemptLostReleaseCommit) {
       return;
@@ -106,7 +105,6 @@
   // Committing moves focus back to the browser window; clicking away or
   // alt-tabbing cancels. Either way the popup window retires itself.
   window.addEventListener('blur', () => {
-    lostFocusAfterOpen = true;
     window.setTimeout(() => {
       if (!document.hasFocus()) {
         closePopupWindow();
@@ -142,11 +140,6 @@
       // The release was observed (possibly before the panel was ready to see
       // it): commit promptly instead of waiting for the grace period.
       commitOpenPanel('buffered-release commit');
-      return;
-    }
-    if (lostFocusAfterOpen && !document.hasFocus()) {
-      // The user moved focus elsewhere on purpose; the blur handler above is
-      // already retiring this window, so keep the flick commit off.
       return;
     }
   }, POLL_INTERVAL_MS);

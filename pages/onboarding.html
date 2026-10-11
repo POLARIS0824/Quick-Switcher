@@ -20,7 +20,7 @@
       <img src="../assets/icon-park--exchange-four.png" alt="QuickSwitcher" class="hero-icon">
       <div class="hero-title-row">
         <h1>QuickSwitcher</h1>
-        <span class="version-badge" id="version-badge">v1.5.2</span>
+        <span class="version-badge" id="version-badge">v1.5.3</span>
       </div>
       <p class="hero-subtitle" id="hero-subtitle">
         极速、优雅的键盘优先最近标签切换器，配备实时网页缩略图与自适应毛玻璃面板。
@@ -127,7 +127,7 @@
     <section class="card">
       <div class="custom-shortcut-box">
         <div class="custom-shortcut-info">
-          <strong id="custom-title">喜欢使用 Ctrl+Q 或 Alt+Tab？</strong>
+          <strong id="custom-title">喜欢使用 Ctrl+Q 或其他快捷键？</strong>
           <span id="custom-desc">Chrome 允许您在原生扩展快捷键页面随时调整或重新绑定该快捷键。</span>
         </div>
         <button type="button" class="action-btn" id="open-shortcuts-btn">
@@ -151,6 +151,8 @@
     </footer>
   </div>
 
+  <script src="../content/key-observer.js"></script>
+  <script src="../content/capture-guard.js"></script>
   <script src="../content/panel.js"></script>
   <script src="page-bridge.js"></script>
   <script src="onboarding.js"></script>

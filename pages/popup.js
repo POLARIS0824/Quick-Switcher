@@ -49,8 +49,11 @@
     logsLabel: '运行日志',
     copyLogsBtn: '复制日志',
     clearLogsBtn: '清空日志',
+    copyFailedLabel: '复制失败，请重试',
     logsCopiedLabel: '已复制日志到剪贴板',
     logsClearedLabel: '已清空运行日志',
+    clearLogsFailedLabel: '清空日志失败，请重试',
+    loadLogsFailedLabel: '读取日志失败，请重试',
     noLogsLabel: '暂无日志记录',
     savedLabel: '已保存',
     saveFailedLabel: '保存失败，请重试'
@@ -83,8 +86,11 @@
     logsLabel: 'Runtime Logs',
     copyLogsBtn: 'Copy Logs',
     clearLogsBtn: 'Clear Logs',
+    copyFailedLabel: 'Copy failed, please retry',
     logsCopiedLabel: 'Logs copied to clipboard',
     logsClearedLabel: 'Logs cleared',
+    clearLogsFailedLabel: 'Could not clear logs, please retry',
+    loadLogsFailedLabel: 'Could not load logs, please retry',
     noLogsLabel: 'No logs recorded yet',
     savedLabel: 'Saved',
     saveFailedLabel: 'Save failed, please retry'
@@ -124,6 +130,7 @@
 
   const guideBtn = document.getElementById('guide-btn');
   if (guideBtn) {
+    guideBtn.title = strings.guideBtnText;
     guideBtn.addEventListener('click', () => {
       if (chrome && chrome.tabs && typeof chrome.tabs.create === 'function') {
         chrome.tabs.create({ url: chrome.runtime.getURL('pages/onboarding.html') });
@@ -147,6 +154,12 @@
   const tabCountButtons = Array.from(document.querySelectorAll('#panel-tab-count-control .segmented-btn'));
   const themeButtons = Array.from(document.querySelectorAll('#panel-theme-control .segmented-btn'));
   const accentSwatches = Array.from(document.querySelectorAll('#accent-swatches .color-swatch'));
+  accentSwatches.forEach(swatch => {
+    const value = swatch.dataset.value;
+    const label = strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)];
+    swatch.title = label;
+    swatch.setAttribute('aria-label', label);
+  });
   const logsCountBadge = document.getElementById('logs-count-badge');
   const copyLogsBtn = document.getElementById('copy-logs-btn');
   const clearLogsBtn = document.getElementById('clear-logs-btn');
@@ -386,25 +399,15 @@
     });
   }
 
-  function formatLogsForExport(logs) {
-    if (!Array.isArray(logs) || !logs.length) {
-      return '';
-    }
-    return logs.map((entry) => {
-      const time = entry && entry.time ? entry.time : '';
-      const level = entry && entry.level ? `[${entry.level.toUpperCase()}]` : '';
-      const category = entry && entry.category ? `[${entry.category}]` : '';
-      const msg = entry && entry.message ? entry.message : '';
-      const details = entry && entry.details ? ` ${JSON.stringify(entry.details)}` : '';
-      return `${time} ${level} ${category} ${msg}${details}`.trim();
-    }).join('\n');
-  }
-
   function refreshLogsBadge() {
     if (!chrome || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
       return;
     }
     chrome.runtime.sendMessage({ action: 'getDebugLogs' }, (response) => {
+      if (chrome.runtime.lastError || !response || response.ok !== true) {
+        showStatus(strings.loadLogsFailedLabel);
+        return;
+      }
       const logs = response && Array.isArray(response.logs) ? response.logs : [];
       const count = logs.length;
       if (logsCountBadge) {
@@ -422,21 +425,18 @@
         return;
       }
       chrome.runtime.sendMessage({ action: 'getDebugLogs' }, (response) => {
+        if (chrome.runtime.lastError || !response || response.ok !== true) {
+          showStatus(strings.loadLogsFailedLabel);
+          return;
+        }
         const logs = response && Array.isArray(response.logs) ? response.logs : [];
         if (!logs.length) {
           showStatus(strings.noLogsLabel);
           return;
         }
-        const text = formatLogsForExport(logs);
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(text).then(() => {
-            showStatus(`${strings.logsCopiedLabel} (${logs.length})`);
-          }).catch(() => {
-            showStatus(strings.saveFailedLabel);
-          });
-        } else {
-          showStatus(strings.logsCopiedLabel);
-        }
+        Promise.resolve().then(() => QuickSwitchDebugLogs.copyLogsToClipboard(logs, navigator.clipboard)).then(() => {
+          showStatus(`${strings.logsCopiedLabel} (${logs.length})`);
+        }).catch(() => showStatus(strings.copyFailedLabel));
       });
     });
   }
@@ -446,10 +446,18 @@
       if (!chrome || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
         return;
       }
-      chrome.runtime.sendMessage({ action: 'clearDebugLogs' }, () => {
-        showStatus(strings.logsClearedLabel);
-        refreshLogsBadge();
-      });
+      try {
+        chrome.runtime.sendMessage({ action: 'clearDebugLogs' }, response => {
+          if (chrome.runtime.lastError || !response || response.ok !== true) {
+            showStatus(strings.clearLogsFailedLabel);
+            return;
+          }
+          showStatus(strings.logsClearedLabel);
+          refreshLogsBadge();
+        });
+      } catch (error) {
+        showStatus(strings.clearLogsFailedLabel);
+      }
     });
   }
 

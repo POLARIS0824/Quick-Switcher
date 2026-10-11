@@ -4,335 +4,21 @@
   }
   window._quickswitch_tab_switcher_page_bridge_2026_unique_ = true;
 
-  const TAB_SWITCHER_HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
-  const TAB_SWITCHER_ADVANCE_EVENT = '_quickswitch_tab_switcher_advance_command_2026_unique_';
   const TAB_SWITCHER_EXTENSION_PAGE_PORT_NAME = 'lumno-tab-switcher-extension-page';
-  const TAB_SWITCHER_RELEASE_REPLAY_WINDOW_MS = 5000;
-  const TAB_SWITCHER_PRE_COMMAND_RELEASE_MAX_DRIFT_MS = 80;
   const chromeApi = typeof chrome !== 'undefined' ? chrome : null;
   let extensionPagePort = null;
   let extensionPagePortReconnectTimer = null;
   let extensionPagePortClosed = false;
   let extensionPageTabId = null;
-  let armedReleaseKeys = [];
-  const recentTrustedKeydownAtByKey = new Map();
-  const recentTrustedReleaseAtByKey = new Map();
-
-  function normalizeTabSwitcherReleaseKey(value) {
-    const key = String(value || '');
-    return key.length === 1 ? key.toLowerCase() : key;
-  }
-
-  function normalizeTabSwitcherReleaseCode(value) {
-    const code = String(value || '');
-    if (code === 'AltLeft' || code === 'AltRight') {
-      return 'Alt';
-    }
-    if (code === 'ControlLeft' || code === 'ControlRight') {
-      return 'Control';
-    }
-    if (code === 'MetaLeft' || code === 'MetaRight') {
-      return 'Meta';
-    }
-    if (code === 'ShiftLeft' || code === 'ShiftRight') {
-      return 'Shift';
-    }
-    if (/^Key[A-Z]$/.test(code)) {
-      return code.slice(3).toLowerCase();
-    }
-    if (/^Digit\d$/.test(code)) {
-      return code.slice(5);
-    }
-    const aliases = {
-      Backquote: '`',
-      Backslash: '\\',
-      BracketLeft: '[',
-      BracketRight: ']',
-      Comma: ',',
-      Equal: '=',
-      Minus: '-',
-      Period: '.',
-      Quote: "'",
-      Semicolon: ';',
-      Slash: '/'
-    };
-    return aliases[code] || '';
-  }
-
-  function getTabSwitcherShortcutReleaseCandidates(event) {
-    return Array.from(new Set([
-      normalizeTabSwitcherReleaseKey(event && event.key),
-      normalizeTabSwitcherReleaseCode(event && event.code)
-    ].filter(Boolean)));
-  }
-
-  function getTabSwitcherShortcutKeydownCandidates(event) {
-    const candidates = getTabSwitcherShortcutReleaseCandidates(event);
-    if (event && event.altKey) {
-      candidates.push('Alt');
-    }
-    if (event && event.ctrlKey) {
-      candidates.push('Control');
-    }
-    if (event && event.metaKey) {
-      candidates.push('Meta');
-    }
-    if (event && event.shiftKey) {
-      candidates.push('Shift');
-    }
-    return Array.from(new Set(candidates));
-  }
-
-  function pruneTrustedTabSwitcherShortcutEvents(now) {
-    [recentTrustedKeydownAtByKey, recentTrustedReleaseAtByKey].forEach((eventsByKey) => {
-      eventsByKey.forEach((observedAt, key) => {
-        if ((now - observedAt) > TAB_SWITCHER_RELEASE_REPLAY_WINDOW_MS) {
-          eventsByKey.delete(key);
-        }
-      });
-    });
-  }
-
-  function rememberTrustedTabSwitcherShortcutKeydown(event) {
-    if (!event || event.isTrusted !== true || event.isComposing || event.repeat) {
-      return;
-    }
-    const pressedAt = Date.now();
-    pruneTrustedTabSwitcherShortcutEvents(pressedAt);
-    getTabSwitcherShortcutKeydownCandidates(event).forEach((key) => {
-      recentTrustedKeydownAtByKey.set(key, pressedAt);
-    });
-  }
-
-  function getReleasedTabSwitcherShortcutKey(event) {
-    const directKey = getTabSwitcherShortcutReleaseCandidates(event)
-      .find((key) => armedReleaseKeys.includes(key));
-    if (directKey) {
-      return directKey;
-    }
-    if (event && event.altKey === false && armedReleaseKeys.includes('Alt')) {
-      return 'Alt';
-    }
-    if (event && event.ctrlKey === false && armedReleaseKeys.includes('Control')) {
-      return 'Control';
-    }
-    if (event && event.metaKey === false && armedReleaseKeys.includes('Meta')) {
-      return 'Meta';
-    }
-    return '';
-  }
-
-  function rememberTrustedTabSwitcherShortcutRelease(event) {
-    const releasedAt = Date.now();
-    pruneTrustedTabSwitcherShortcutEvents(releasedAt);
-    getTabSwitcherShortcutReleaseCandidates(event).forEach((key) => {
-      recentTrustedReleaseAtByKey.set(key, releasedAt);
-    });
-    if (event && event.altKey === false) {
-      recentTrustedReleaseAtByKey.set('Alt', releasedAt);
-    }
-    if (event && event.ctrlKey === false) {
-      recentTrustedReleaseAtByKey.set('Control', releasedAt);
-    }
-    if (event && event.metaKey === false) {
-      recentTrustedReleaseAtByKey.set('Meta', releasedAt);
-    }
-  }
-
-  function getBufferedTabSwitcherShortcutReleaseKey(keys, commandStartedAt) {
-    const startedAt = Number(commandStartedAt);
-    if (!Number.isFinite(startedAt) || startedAt <= 0) {
-      return '';
-    }
-    const now = Date.now();
-    return keys.find((key) => {
-      const observedAt = recentTrustedReleaseAtByKey.get(key);
-      if (!Number.isFinite(observedAt) ||
-          (now - observedAt) > TAB_SWITCHER_RELEASE_REPLAY_WINDOW_MS) {
-        return false;
-      }
-      if (observedAt >= startedAt) {
-        return true;
-      }
-      const isRecentDrift = (startedAt - observedAt) <= TAB_SWITCHER_PRE_COMMAND_RELEASE_MAX_DRIFT_MS;
-      if (!isRecentDrift) {
-        return false;
-      }
-      const keydownAt = recentTrustedKeydownAtByKey.get(key);
-      if (Number.isFinite(keydownAt)) {
-        return keydownAt <= observedAt && (observedAt - keydownAt) <= TAB_SWITCHER_RELEASE_REPLAY_WINDOW_MS;
-      }
-      return true;
-    }) || '';
-  }
-
-  function relayTabSwitcherShortcutRelease(key) {
-    if (!key || !chromeApi || !chromeApi.runtime ||
-        typeof chromeApi.runtime.sendMessage !== 'function') {
-      return;
-    }
-    armedReleaseKeys = [];
-    recentTrustedKeydownAtByKey.delete(key);
-    recentTrustedReleaseAtByKey.delete(key);
-    try {
-      chromeApi.runtime.sendMessage({
-        action: 'notifyTabSwitcherShortcutModifierReleased',
-        key
-      }, () => {
-        void (chromeApi.runtime && chromeApi.runtime.lastError);
-      });
-    } catch (error) {
-      // Ignore stale extension page contexts during reload.
-    }
-  }
-
-  function normalizeTabSwitcherAdvanceOffset(value) {
-    const offset = Math.trunc(Number(value));
-    return Number.isFinite(offset) && offset !== 0 ? offset : 1;
-  }
-
-  function createTabSwitcherAdvanceEvent(offset) {
-    const detail = { offset: normalizeTabSwitcherAdvanceOffset(offset) };
-    if (typeof CustomEvent === 'function') {
-      return new CustomEvent(TAB_SWITCHER_ADVANCE_EVENT, { detail });
-    }
-    const event = document.createEvent('CustomEvent');
-    event.initCustomEvent(TAB_SWITCHER_ADVANCE_EVENT, false, false, detail);
-    return event;
-  }
-
-  function advanceOpenTabSwitcherFromCommand(request) {
-    const host = document.getElementById(TAB_SWITCHER_HOST_ID);
-    if (!host) {
-      return { ok: false };
-    }
-    if (typeof host._quickswitchTabSwitcherAdvance === 'function') {
-      const didAdvance = host._quickswitchTabSwitcherAdvance(request && request.offset);
-      return {
-        ok: true,
-        advanced: didAdvance === true,
-        suppressed: didAdvance === false
-      };
-    }
-    document.dispatchEvent(createTabSwitcherAdvanceEvent(request && request.offset));
-    return { ok: true, advanced: true };
-  }
-
-  function commitOpenTabSwitcherFromShortcutRelease() {
-    const host = document.getElementById(TAB_SWITCHER_HOST_ID);
-    if (!host || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
-      return { ok: false, committed: false };
-    }
-    return {
-      ok: true,
-      committed: host._quickswitchTabSwitcherCommitFromShortcutRelease() === true
-    };
-  }
-
-  function openTabSwitcherFromCommand(request) {
-    const toggle = window._quickswitch_toggleTabSwitcher_2026_unique_;
-    if (typeof toggle !== 'function') {
-      return { ok: false, reason: 'tab_switcher_missing' };
-    }
-    const context = request && request.context && typeof request.context === 'object'
-      ? request.context
-      : {};
-    const result = toggle(context);
-    return result && typeof result === 'object'
-      ? result
-      : { ok: true };
-  }
-
-  function setTabSwitcherCaptureVisibility(hidden) {
-    const host = document.getElementById(TAB_SWITCHER_HOST_ID);
-    if (!host) {
-      return { ok: true, reason: 'tab_switcher_host_missing' };
-    }
-    const markerKey = 'quickswitchCaptureVisibilityHidden';
-    const valueKey = 'quickswitchCapturePreviousVisibility';
-    const priorityKey = 'quickswitchCapturePreviousVisibilityPriority';
-    const hadValueKey = 'quickswitchCaptureHadVisibility';
-    if (hidden) {
-      if (host.dataset[markerKey] !== 'true') {
-        const previousValue = host.style.getPropertyValue('visibility');
-        host.dataset[markerKey] = 'true';
-        host.dataset[valueKey] = previousValue || '';
-        host.dataset[priorityKey] = host.style.getPropertyPriority('visibility') || '';
-        host.dataset[hadValueKey] = previousValue ? 'true' : 'false';
-      }
-      host.style.setProperty('visibility', 'hidden', 'important');
-      return { ok: true };
-    }
-    if (host.dataset[markerKey] === 'true') {
-      if (host.dataset[hadValueKey] === 'true') {
-        host.style.setProperty(
-          'visibility',
-          host.dataset[valueKey] || '',
-          host.dataset[priorityKey] || ''
-        );
-      } else {
-        host.style.removeProperty('visibility');
-      }
-      delete host.dataset[markerKey];
-      delete host.dataset[valueKey];
-      delete host.dataset[priorityKey];
-      delete host.dataset[hadValueKey];
-    }
-    return { ok: true };
-  }
-
-  function getOpenTabSwitcherState() {
-    const host = document.getElementById(TAB_SWITCHER_HOST_ID);
-    return {
-      ok: true,
-      open: Boolean(host)
-    };
-  }
-
-  function updateOpenTabSwitcherThumbnail(request) {
-    const host = document.getElementById(TAB_SWITCHER_HOST_ID);
-    if (!host || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
-      return { ok: false, reason: 'tab_switcher_host_missing' };
-    }
-    return host._quickswitchTabSwitcherUpdateThumbnail(request) || { ok: true };
-  }
 
   function handleTabSwitcherCommandMessage(request) {
-    if (!request || typeof request !== 'object') {
-      return null;
-    }
-    if (request.action === 'advanceOpenTabSwitcherFromCommand') {
-      return advanceOpenTabSwitcherFromCommand(request);
-    }
+    if (!request || typeof request !== 'object') return null;
     if (request.action === 'armTabSwitcherShortcutRelease') {
-      armedReleaseKeys = (Array.isArray(request.keys) ? request.keys : [request.key])
-        .map(normalizeTabSwitcherReleaseKey)
-        .filter(Boolean);
-      const bufferedKey = getBufferedTabSwitcherShortcutReleaseKey(
-        armedReleaseKeys,
-        request.commandStartedAt
-      );
-      if (bufferedKey) {
-        relayTabSwitcherShortcutRelease(bufferedKey);
-      }
-      return { ok: armedReleaseKeys.length > 0 || Boolean(bufferedKey) };
+      const observer = window._quickswitch_shortcut_key_observer_2026_unique_;
+      return observer && observer.arm(request) || { ok: false };
     }
-    if (request.action === 'commitOpenTabSwitcherFromShortcutRelease') {
-      return commitOpenTabSwitcherFromShortcutRelease();
-    }
-    if (request.action === 'openTabSwitcherFromCommand') {
-      return openTabSwitcherFromCommand(request);
-    }
-    if (request.action === 'setTabSwitcherCaptureVisibility') {
-      return setTabSwitcherCaptureVisibility(request.hidden);
-    }
-    if (request.action === 'getOpenTabSwitcherState') {
-      return getOpenTabSwitcherState();
-    }
-    if (request.action === 'updateTabSwitcherThumbnail') {
-      return updateOpenTabSwitcherThumbnail(request);
-    }
-    return null;
+    const handle = window._quickswitch_handleTabSwitcherHostMessage_2026_unique_;
+    return typeof handle === 'function' ? handle(request) : null;
   }
 
   function isOwnExtensionPage() {
@@ -382,7 +68,12 @@
       advanced: response && typeof response.advanced === 'boolean' ? response.advanced : null,
       committed: response && typeof response.committed === 'boolean' ? response.committed : null,
       open: response && typeof response.open === 'boolean' ? response.open : null,
-      suppressed: Boolean(response && response.suppressed)
+      suppressed: Boolean(response && response.suppressed),
+      // Capture callers need the lease deadline, skip decision and completion validity.
+      expiresAt: response && Number.isFinite(response.expiresAt) ? response.expiresAt : null,
+      hiddenExistingHost: Boolean(response && response.hiddenExistingHost),
+      captureWasActive: Boolean(response && response.captureWasActive),
+      skipped: Boolean(response && response.skipped)
     });
   }
 
@@ -428,32 +119,6 @@
       registerTabSwitcherExtensionPage(null);
     }
   }
-
-  if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage) {
-    chromeApi.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-      const response = handleTabSwitcherCommandMessage(request);
-      if (!response) {
-        return;
-      }
-      sendResponse(response);
-    });
-  }
-
-  function notifyTabSwitcherShortcutModifierReleased(event) {
-    if (!event || event.isTrusted !== true || !chromeApi || !chromeApi.runtime ||
-        typeof chromeApi.runtime.sendMessage !== 'function') {
-      return;
-    }
-    rememberTrustedTabSwitcherShortcutRelease(event);
-    const key = getReleasedTabSwitcherShortcutKey(event);
-    if (!key) {
-      return;
-    }
-    relayTabSwitcherShortcutRelease(key);
-  }
-
-  window.addEventListener('keydown', rememberTrustedTabSwitcherShortcutKeydown, true);
-  window.addEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
 
   window.addEventListener('pagehide', () => {
     extensionPagePortClosed = true;

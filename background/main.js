@@ -12,6 +12,14 @@ try {
   console.warn('QuickSwitcher: failed to load the thumbnail pipeline.', error);
 }
 
+try {
+  importScripts(chrome.runtime.getURL('content/capture-guard.js'));
+} catch (error) {
+  console.warn('QuickSwitcher: failed to load the capture guard.', error);
+}
+
+importScripts(chrome.runtime.getURL('background/debug-logs.js'));
+
 const RECENT_TAB_SWITCHER = globalThis.LumnoRecentTabSwitcher || {};
 const QUICK_SWITCH_THUMBNAILS = globalThis.QuickSwitchThumbnails || {};
 
@@ -56,7 +64,7 @@ const SWITCHER_POPUP_WIDTH = 1096;
 const SWITCHER_POPUP_HEIGHT = 216;
 const SWITCHER_POPUP_TWO_ROW_HEIGHT = 388;
 const KEY_OBSERVER_FILES = ['content/key-observer.js'];
-const PANEL_FILES = ['content/panel.js'];
+const PANEL_FILES = ['content/capture-guard.js', 'content/panel.js'];
 const TAB_SWITCHER_LIMIT = 5;
 const TAB_SWITCHER_OPENING_GUARD_MS = 2000;
 const TAB_SWITCHER_HOST_STATE_TIMEOUT_MS = 400;
@@ -77,6 +85,8 @@ const tabSwitcherOpeningByWindowKey = new Map();
 const tabSwitcherHostTabIdByWindowId = new Map();
 const switcherPopupHostTabIds = new Set();
 const internalSwitcherHostActivationTabIds = new Set();
+const tabCaptureGenerationByTabId = new Map();
+const windowCaptureGenerationByWindowId = new Map();
 let activeSwitcherPopupWindowId = null;
 let activeSwitcherPopupTab = null;
 let creatingSwitcherPopupWindowPromise = null;
@@ -375,32 +385,41 @@ function ensureSwitcherSettingsLoaded() {
     return Promise.resolve(false);
   }
   switcherSettingsLoadPromise = new Promise((resolve) => {
-    storageArea.get([
-      ENABLED_STORAGE_KEY,
-      SPECIAL_HOST_MODE_STORAGE_KEY,
-      THUMBNAIL_LIMIT_STORAGE_KEY,
-      THUMBNAIL_TTL_HOURS_STORAGE_KEY,
-      PANEL_TAB_COUNT_STORAGE_KEY,
-      PANEL_THEME_STORAGE_KEY,
-      PANEL_ACCENT_STORAGE_KEY,
-      SHOW_CLOSE_BUTTON_STORAGE_KEY
-    ], (result) => {
-      if (chrome.runtime && chrome.runtime.lastError) {
-        resolve(false);
-        return;
-      }
-      tabSwitcherEnabledCache = !result || result[ENABLED_STORAGE_KEY] !== false;
-      specialHostModeCache = normalizeSpecialHostMode(result && result[SPECIAL_HOST_MODE_STORAGE_KEY]);
-      thumbnailLimitCache = normalizeThumbnailLimitChoice(result && result[THUMBNAIL_LIMIT_STORAGE_KEY]);
-      thumbnailTtlHoursCache = normalizeThumbnailTtlHoursChoice(result && result[THUMBNAIL_TTL_HOURS_STORAGE_KEY]);
-      panelTabCountCache = normalizePanelTabCountChoice(result && result[PANEL_TAB_COUNT_STORAGE_KEY]);
-      panelThemeCache = normalizePanelThemeChoice(result && result[PANEL_THEME_STORAGE_KEY]);
-      panelAccentCache = normalizePanelAccentChoice(result && result[PANEL_ACCENT_STORAGE_KEY]);
-      showCloseButtonCache = !result || result[SHOW_CLOSE_BUTTON_STORAGE_KEY] !== false;
-      applyThumbnailSettingsToTracker();
-      resolve(true);
-    });
+    try {
+      storageArea.get([
+        ENABLED_STORAGE_KEY,
+        SPECIAL_HOST_MODE_STORAGE_KEY,
+        THUMBNAIL_LIMIT_STORAGE_KEY,
+        THUMBNAIL_TTL_HOURS_STORAGE_KEY,
+        PANEL_TAB_COUNT_STORAGE_KEY,
+        PANEL_THEME_STORAGE_KEY,
+        PANEL_ACCENT_STORAGE_KEY,
+        SHOW_CLOSE_BUTTON_STORAGE_KEY
+      ], (result) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(false);
+          return;
+        }
+        tabSwitcherEnabledCache = !result || result[ENABLED_STORAGE_KEY] !== false;
+        specialHostModeCache = normalizeSpecialHostMode(result && result[SPECIAL_HOST_MODE_STORAGE_KEY]);
+        thumbnailLimitCache = normalizeThumbnailLimitChoice(result && result[THUMBNAIL_LIMIT_STORAGE_KEY]);
+        thumbnailTtlHoursCache = normalizeThumbnailTtlHoursChoice(result && result[THUMBNAIL_TTL_HOURS_STORAGE_KEY]);
+        panelTabCountCache = normalizePanelTabCountChoice(result && result[PANEL_TAB_COUNT_STORAGE_KEY]);
+        panelThemeCache = normalizePanelThemeChoice(result && result[PANEL_THEME_STORAGE_KEY]);
+        panelAccentCache = normalizePanelAccentChoice(result && result[PANEL_ACCENT_STORAGE_KEY]);
+        showCloseButtonCache = !result || result[SHOW_CLOSE_BUTTON_STORAGE_KEY] !== false;
+        applyThumbnailSettingsToTracker();
+        resolve(true);
+      });
+    } catch (error) {
+      resolve(false);
+    }
   });
+  const pending = switcherSettingsLoadPromise;
+  pending.then(ok => {
+    if (!ok && switcherSettingsLoadPromise === pending) switcherSettingsLoadPromise = null;
+  });
+
   return switcherSettingsLoadPromise;
 }
 
@@ -448,24 +467,20 @@ const DEBUG_LOGS_STORAGE_KEY = 'quickswitch_debug_logs';
 const DEBUG_LOGS_MAX_ENTRIES = 100;
 const debugLogsMemoryCache = [];
 let debugLogsLoaded = false;
+let debugLogsLoadPromise = null;
+let debugLogsGeneration = 0;
 let debugLogsPersistTimer = null;
+let debugLogsStorageMutationChain = Promise.resolve(true);
 
-function formatLogTimestamp(ts) {
-  const d = new Date(ts);
-  const pad = (n, len = 2) => String(n).padStart(len, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+function queueDebugLogsStorageMutation(mutation) {
+  const pending = debugLogsStorageMutationChain.then(mutation).catch(() => false);
+  debugLogsStorageMutationChain = pending;
+  return pending;
 }
 
 function appendDebugLog(category, message, details, level = 'info') {
   const now = Date.now();
-  const entry = {
-    time: formatLogTimestamp(now),
-    timestamp: now,
-    level,
-    category,
-    message: String(message || ''),
-    details: details && typeof details === 'object' ? details : undefined
-  };
+  const entry = QuickSwitchDebugLogs.sanitizeEntry({ timestamp: now, category, message, details, level });
   debugLogsMemoryCache.push(entry);
   if (debugLogsMemoryCache.length > DEBUG_LOGS_MAX_ENTRIES) {
     debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length - DEBUG_LOGS_MAX_ENTRIES);
@@ -477,13 +492,21 @@ function schedulePersistDebugLogs() {
   if (debugLogsPersistTimer) {
     return;
   }
+  const generation = debugLogsGeneration;
   debugLogsPersistTimer = setTimeout(() => {
     debugLogsPersistTimer = null;
-    if (!chrome || !chrome.storage || !chrome.storage.local) {
-      return;
-    }
-    chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: debugLogsMemoryCache }, () => {
-      void (chrome.runtime && chrome.runtime.lastError);
+    ensureDebugLogsLoaded().then(ok => {
+      if (!ok || generation !== debugLogsGeneration || !chrome || !chrome.storage || !chrome.storage.local) return;
+      queueDebugLogsStorageMutation(() => {
+        if (generation !== debugLogsGeneration) return false;
+        return new Promise(resolve => {
+          try {
+            chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: debugLogsMemoryCache.slice() }, () => {
+              resolve(!(chrome.runtime && chrome.runtime.lastError));
+            });
+          } catch (error) { resolve(false); }
+        });
+      });
     });
   }, 200);
 }
@@ -491,23 +514,47 @@ function schedulePersistDebugLogs() {
 function loadInitialDebugLogs() {
   if (!chrome || !chrome.storage || !chrome.storage.local) {
     debugLogsLoaded = true;
-    return;
+    return Promise.resolve(true);
   }
-  chrome.storage.local.get([DEBUG_LOGS_STORAGE_KEY], (res) => {
-    if (chrome.runtime && chrome.runtime.lastError) {
-      debugLogsLoaded = true;
-      return;
-    }
-    const stored = res && Array.isArray(res[DEBUG_LOGS_STORAGE_KEY]) ? res[DEBUG_LOGS_STORAGE_KEY] : [];
-    if (!debugLogsLoaded) {
-      const combined = stored.concat(debugLogsMemoryCache);
-      debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length, ...combined.slice(-DEBUG_LOGS_MAX_ENTRIES));
-      debugLogsLoaded = true;
+  const loadGeneration = debugLogsGeneration;
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get([DEBUG_LOGS_STORAGE_KEY], (res) => {
+        if (loadGeneration !== debugLogsGeneration) {
+          resolve(debugLogsLoaded);
+          return;
+        }
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(false);
+          return;
+        }
+        const stored = res && Array.isArray(res[DEBUG_LOGS_STORAGE_KEY]) ? res[DEBUG_LOGS_STORAGE_KEY] : [];
+        if (!debugLogsLoaded) {
+          const combined = stored.concat(debugLogsMemoryCache).map(QuickSwitchDebugLogs.sanitizeEntry);
+          debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length, ...combined.slice(-DEBUG_LOGS_MAX_ENTRIES));
+          debugLogsLoaded = true;
+          if (stored.length) schedulePersistDebugLogs();
+        }
+        resolve(true);
+      });
+    } catch (error) {
+      resolve(false);
     }
   });
 }
 
-loadInitialDebugLogs();
+function ensureDebugLogsLoaded() {
+  if (debugLogsLoaded) return Promise.resolve(true);
+  if (debugLogsLoadPromise) return debugLogsLoadPromise;
+  const pending = loadInitialDebugLogs();
+  debugLogsLoadPromise = pending;
+  pending.then(ok => {
+    if (!ok && debugLogsLoadPromise === pending) debugLogsLoadPromise = null;
+  });
+  return pending;
+}
+
+ensureDebugLogsLoaded();
 
 function getPortSenderTabId(port) {
   const senderTab = port && port.sender && port.sender.tab ? port.sender.tab : null;
@@ -679,44 +726,6 @@ function postTabSwitcherMessageToExtensionPage(tab, message, callback) {
     }
   };
   return attemptPost();
-}
-
-function setTabSwitcherCaptureVisibilityInPage(hidden, hostId) {
-  const host = document.getElementById(hostId);
-  if (!host) {
-    return { ok: true, reason: 'tab_switcher_host_missing' };
-  }
-  const markerKey = 'quickswitchCaptureVisibilityHidden';
-  const valueKey = 'quickswitchCapturePreviousVisibility';
-  const priorityKey = 'quickswitchCapturePreviousVisibilityPriority';
-  const hadValueKey = 'quickswitchCaptureHadVisibility';
-  if (hidden) {
-    if (host.dataset[markerKey] !== 'true') {
-      const previousValue = host.style.getPropertyValue('visibility');
-      host.dataset[markerKey] = 'true';
-      host.dataset[valueKey] = previousValue || '';
-      host.dataset[priorityKey] = host.style.getPropertyPriority('visibility') || '';
-      host.dataset[hadValueKey] = previousValue ? 'true' : 'false';
-    }
-    host.style.setProperty('visibility', 'hidden', 'important');
-    return { ok: true };
-  }
-  if (host.dataset[markerKey] === 'true') {
-    if (host.dataset[hadValueKey] === 'true') {
-      host.style.setProperty(
-        'visibility',
-        host.dataset[valueKey] || '',
-        host.dataset[priorityKey] || ''
-      );
-    } else {
-      host.style.removeProperty('visibility');
-    }
-    delete host.dataset[markerKey];
-    delete host.dataset[valueKey];
-    delete host.dataset[priorityKey];
-    delete host.dataset[hadValueKey];
-  }
-  return { ok: true };
 }
 
 function getOpenTabSwitcherStateInPage(hostId) {
@@ -892,15 +901,18 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
   });
 }
 
-function setTabSwitcherCaptureVisibility(tab, hidden) {
-  const payload = {
-    action: 'setTabSwitcherCaptureVisibility',
-    hidden: Boolean(hidden)
-  };
-  return sendTabSwitcherHostMessage(tab, payload, {
-    scriptFunc: setTabSwitcherCaptureVisibilityInPage,
-    scriptArgs: [Boolean(hidden), TAB_SWITCHER_HOST_ID],
-    fallbackValue: false
+function setTabSwitcherCaptureVisibility(tab, hidden, captureToken, skipIfOpen) {
+  return sendTabSwitcherHostMessage(tab, {
+    action: 'setTabSwitcherCaptureVisibility', hidden: Boolean(hidden), captureToken, skipIfOpen: Boolean(skipIfOpen)
+  }, {
+    scriptFunc: globalThis.QuickSwitchCaptureGuard && globalThis.QuickSwitchCaptureGuard.setCaptureVisibilityInPage,
+    scriptArgs: [Boolean(hidden), TAB_SWITCHER_HOST_ID, captureToken, Boolean(skipIfOpen)],
+    normalizeResponse: response => response && response.ok === true ? response : null,
+    normalizeScriptResults: results => {
+      const match = Array.isArray(results) && results.find(item => item && item.result && item.result.ok === true);
+      return match ? match.result : null;
+    },
+    fallbackValue: { ok: false, reason: 'capture-guard-unavailable' }
   });
 }
 
@@ -1030,7 +1042,9 @@ const thumbnailPipeline = QUICK_SWITCH_THUMBNAILS && typeof QUICK_SWITCH_THUMBNA
     getOpenTabSwitcherState,
     postTabSwitcherThumbnailUpdate,
     schedulePersistState: schedulePersistTabSwitcherState,
-    isTabSwitcherOpeningForCapture
+    isTabSwitcherOpeningForCapture,
+    getTabCaptureGeneration: tabId => tabCaptureGenerationByTabId.get(tabId) || 0,
+    getWindowCaptureGeneration: windowId => windowCaptureGenerationByWindowId.get(windowId) || 0
   })
   : null;
 
@@ -1195,9 +1209,6 @@ function getDefaultSwitcherSelectedIndex(items, currentTabId) {
   const currentIndex = list.findIndex((item) => item && item.id === currentTabId);
   if (currentIndex === 0) {
     return 1;
-  }
-  if (currentIndex > 0) {
-    return currentIndex;
   }
   return 0;
 }
@@ -1377,10 +1388,16 @@ function findOpenTabSwitcherHostInWindow(windowId) {
           const rightPriority = right.id === knownHostTabId ? 2 : Number(right.active === true);
           return rightPriority - leftPriority;
         });
-      Promise.all(candidates.map(readStateWithTimeout)).then((states) => {
-        const openHost = states.find((state) => state.open === true);
-        resolve(openHost ? openHost.tab : null);
-      }).catch(() => resolve(null));
+      let remaining = candidates.length;
+      let settled = false;
+      if (!remaining) { resolve(null); return; }
+      candidates.forEach(candidate => {
+        readStateWithTimeout(candidate).then(state => {
+          if (settled) return;
+          if (state.open) { settled = true; resolve(state.tab); return; }
+          if (--remaining === 0) { settled = true; resolve(null); }
+        });
+      });
     });
   });
 }
@@ -1766,7 +1783,7 @@ function blindSwitchToNextMostRecentTab(tab, source) {
   ]).then((results) => {
     const tabQuery = results[2] || { error: 'unknown', tabs: [] };
     if (tabQuery.error) {
-      appendDebugLog('blind-switch', `Blind switch failed: tabQuery error (${tabQuery.error})`, { tabId: tab && tab.id }, 'warn');
+      appendDebugLog('blind-switch', 'Blind switch failed', { tabId: tab && tab.id, reason: 'tab-query-failed' }, 'warn');
       return;
     }
     const tabList = tabQuery.tabs;
@@ -1784,10 +1801,10 @@ function blindSwitchToNextMostRecentTab(tab, source) {
       appendDebugLog('blind-switch', `Blind switch skipped: invalid target`, { targetId: target && target.id }, 'warn');
       return;
     }
-    appendDebugLog('blind-switch', `Executing blind switch to tab ${target.id}`, { targetId: target.id, targetUrl: target.url });
+    appendDebugLog('blind-switch', 'Executing blind switch', { targetId: target.id, targetHostname: QuickSwitchDebugLogs.getHostname(target.url) });
     focusWindowAndActivateTab(target.id, target.windowId, () => {});
   }).catch((err) => {
-    appendDebugLog('blind-switch', `Blind switch exception: ${err && err.message}`, undefined, 'error');
+    appendDebugLog('blind-switch', 'Blind switch exception', { reason: 'blind-switch-exception' }, 'error');
   });
 }
 
@@ -1963,6 +1980,11 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
     });
     const tabQueryReady = queryAllTabs();
     Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady]).then((results) => {
+      if (!tabSwitcherEnabledCache) {
+        tabSwitcherHostTabIdByWindowId.delete(tab.windowId);
+        finishOpening();
+        return;
+      }
       const tabQuery = results[1] || { error: 'unknown', tabs: [] };
       const shortcut = typeof results[2] === 'string' && results[2]
         ? results[2]
@@ -2141,8 +2163,7 @@ chrome.commands.onCommand.addListener(function(command) {
     appendDebugLog('command', `Shortcut triggered: ${command}`, {
       tabId: tab && tab.id,
       windowId: tab && tab.windowId,
-      url: tab && tab.url,
-      title: tab && tab.title
+      hostname: QuickSwitchDebugLogs.getHostname(tab && tab.url)
     });
     triggerTabSwitcherForTab(tab, source, commandObservedAt);
   });
@@ -2154,6 +2175,7 @@ if (chrome && chrome.runtime && chrome.runtime.onConnect) {
 
 if (chrome && chrome.windows && chrome.windows.onRemoved) {
   chrome.windows.onRemoved.addListener(function(windowId) {
+    windowCaptureGenerationByWindowId.delete(windowId);
     if (windowId === activeSwitcherPopupWindowId) {
       activeSwitcherPopupWindowId = null;
       activeSwitcherPopupTab = null;
@@ -2167,18 +2189,37 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
   }
   switch (request.action) {
     case 'getDebugLogs': {
-      sendResponse({ ok: true, logs: debugLogsMemoryCache.slice() });
-      return;
+      ensureDebugLogsLoaded().then(ok => {
+        sendResponse(ok
+          ? { ok: true, logs: debugLogsMemoryCache.map(QuickSwitchDebugLogs.sanitizeEntry) }
+          : { ok: false, reason: 'debug-logs-load-failed' });
+      });
+      return true;
     }
     case 'clearDebugLogs': {
-      debugLogsMemoryCache.length = 0;
+      const finishClear = () => {
+        debugLogsGeneration++;
+        debugLogsLoaded = true;
+        clearTimeout(debugLogsPersistTimer);
+        debugLogsPersistTimer = null;
+        debugLogsMemoryCache.length = 0;
+        sendResponse({ ok: true });
+      };
       if (chrome && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.remove(DEBUG_LOGS_STORAGE_KEY, () => {
-          sendResponse({ ok: true });
+        queueDebugLogsStorageMutation(() => new Promise(resolve => {
+          try {
+            chrome.storage.local.remove(DEBUG_LOGS_STORAGE_KEY, () => {
+              if (chrome.runtime && chrome.runtime.lastError) { resolve(false); return; }
+              finishClear();
+              resolve(true);
+            });
+          } catch (error) { resolve(false); }
+        })).then(ok => {
+          if (!ok) sendResponse({ ok: false, reason: 'debug-logs-clear-failed' });
         });
         return true;
       }
-      sendResponse({ ok: true });
+      finishClear();
       return;
     }
     case 'switchToTab': {
@@ -2260,6 +2301,11 @@ if (chrome && chrome.tabs && chrome.tabs.onActivated) {
     if (!activeInfo || typeof activeInfo.tabId !== 'number') {
       return;
     }
+    if (typeof activeInfo.windowId === 'number') {
+      // Invalidate captures even for borrowed-host activations that skip MRU.
+      windowCaptureGenerationByWindowId.set(activeInfo.windowId,
+        (windowCaptureGenerationByWindowId.get(activeInfo.windowId) || 0) + 1);
+    }
     if (internalSwitcherHostActivationTabIds.delete(activeInfo.tabId)) {
       return;
     }
@@ -2306,6 +2352,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     switcherPopupHostTabIds.delete(tabId);
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
+    tabCaptureGenerationByTabId.delete(tabId);
     keyObserverInFlightByTabId.delete(tabId);
     removeRecentSwitcherTab(tabId);
     Array.from(tabSwitcherHostTabIdByWindowId.entries()).forEach(([windowId, hostTabId]) => {
@@ -2321,6 +2368,9 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     if (!changeInfo) {
       return;
     }
+    if (typeof changeInfo.url === 'string' || changeInfo.status === 'loading') {
+      tabCaptureGenerationByTabId.set(tabId, (tabCaptureGenerationByTabId.get(tabId) || 0) + 1);
+    }
     if (typeof changeInfo.url === 'string') {
       clearSwitcherThumbnailPriority(tabId);
       updateRecentSwitcherTab(tab);
@@ -2328,10 +2378,11 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     if (tab && tab.active === true && (typeof changeInfo.title === 'string' || typeof changeInfo.favIconUrl === 'string')) {
       updateRecentSwitcherTab(tab);
     }
-    if (tab && tab.active === true && changeInfo.status === 'complete') {
+    const urlChanged = typeof changeInfo.url === 'string';
+    if (tab && tab.active === true && tab.status !== 'loading' && (changeInfo.status === 'complete' || urlChanged)) {
       ensureTabSwitcherStateLoaded().catch(() => {}).finally(() => {
         recordRecentSwitcherTab(tab);
-        scheduleSwitcherThumbnailCapture(tab, 'updated-complete');
+        scheduleSwitcherThumbnailCapture(tab, changeInfo.status === 'complete' ? 'updated-complete' : 'updated-url');
       });
     }
   });

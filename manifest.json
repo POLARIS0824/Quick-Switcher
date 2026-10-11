@@ -1,23 +1,34 @@
 {
   "manifest_version": 3,
   "name": "QuickSwitcher",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "description": "Fast, lightweight Alt+Q tab switcher with live thumbnails and seamless keyboard/mouse workflow.",
   "action": {
     "default_title": "QuickSwitcher",
     "default_popup": "pages/popup.html",
-    "default_icon": "assets/icon-park--exchange-four.png"
+    "default_icon": {
+      "16": "assets/icon-16.png",
+      "32": "assets/icon-32.png",
+      "48": "assets/icon-48.png"
+    }
   },
   "icons": {
-    "48": "assets/icon-park--exchange-four.png"
+    "16": "assets/icon-16.png",
+    "32": "assets/icon-32.png",
+    "48": "assets/icon-48.png",
+    "128": "assets/icon-128.png"
   },
   "background": {
     "service_worker": "background/main.js"
   },
   "content_scripts": [
     {
-      "matches": [ "<all_urls>" ],
-      "js": [ "content/key-observer.js" ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/key-observer.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,
@@ -44,8 +55,14 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": [ "assets/placeholder.svg", "_favicon/*" ],
-      "matches": [ "<all_urls>" ]
+      "resources": [
+        "assets/placeholder.svg",
+        "_favicon/*"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
-  ]
+  ],
+  "minimum_chrome_version": "111"
 }

@@ -1,6 +1,14 @@
 (function() {
   const RUNTIME_KEY = '_quickswitch_shortcut_key_observer_2026_unique_';
+  const RUNTIME_VERSION = 1;
+  const chromeApi = typeof chrome !== 'undefined' ? chrome : null;
   const previousRuntime = window[RUNTIME_KEY];
+  try {
+    if (previousRuntime && previousRuntime.version === RUNTIME_VERSION && previousRuntime.isAlive()) return;
+  } catch (error) {
+    // Probe the old closure: a new context must not validate stale listeners.
+  }
+  let disposed = false;
   if (previousRuntime && typeof previousRuntime.cleanup === 'function') {
     try {
       previousRuntime.cleanup();
@@ -170,18 +178,18 @@
     recentTrustedKeydownAtByKey.delete(key);
     recentTrustedReleaseAtByKey.delete(key);
     try {
-      chrome.runtime.sendMessage({
+      chromeApi.runtime.sendMessage({
         action: 'notifyTabSwitcherShortcutModifierReleased',
         key
       }, () => {
-        void (chrome.runtime && chrome.runtime.lastError);
+        void (chromeApi.runtime && chromeApi.runtime.lastError);
       });
     } catch (error) {
       // Ignore stale extension contexts while a tab or the extension reloads.
     }
   }
 
-  const runtimeMessageListener = (request, _sender, sendResponse) => {
+  function arm(request) {
     if (!request || request.action !== 'armTabSwitcherShortcutRelease') {
       return;
     }
@@ -195,11 +203,16 @@
     if (bufferedKey) {
       relayTabSwitcherShortcutRelease(bufferedKey);
     }
-    sendResponse({ ok: armedReleaseKeys.length > 0 || Boolean(bufferedKey) });
+    return { ok: armedReleaseKeys.length > 0 || Boolean(bufferedKey) };
+  }
+
+  const runtimeMessageListener = (request, _sender, sendResponse) => {
+    const response = arm(request);
+    if (response) sendResponse(response);
   };
 
-  if (chrome && chrome.runtime && chrome.runtime.onMessage) {
-    chrome.runtime.onMessage.addListener(runtimeMessageListener);
+  if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage) {
+    chromeApi.runtime.onMessage.addListener(runtimeMessageListener);
   }
 
   function notifyTabSwitcherShortcutModifierReleased(event) {
@@ -217,13 +230,21 @@
   window.addEventListener('keydown', rememberTrustedShortcutKeydown, true);
   window.addEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
   window[RUNTIME_KEY] = Object.freeze({
+    version: RUNTIME_VERSION,
+    arm,
+    isAlive() {
+      try { return !disposed && Boolean(chromeApi && chromeApi.runtime && chromeApi.runtime.id); }
+      catch (error) { return false; }
+    },
     cleanup() {
+      disposed = true;
+      armedReleaseKeys = [];
       window.removeEventListener('keydown', rememberTrustedShortcutKeydown, true);
       window.removeEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
-      if (chrome && chrome.runtime && chrome.runtime.onMessage &&
-          typeof chrome.runtime.onMessage.removeListener === 'function') {
+      if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage &&
+          typeof chromeApi.runtime.onMessage.removeListener === 'function') {
         try {
-          chrome.runtime.onMessage.removeListener(runtimeMessageListener);
+          chromeApi.runtime.onMessage.removeListener(runtimeMessageListener);
         } catch (error) {
           // Ignore a listener that belongs to an invalidated extension context.
         }

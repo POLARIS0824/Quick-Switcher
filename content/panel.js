@@ -427,6 +427,24 @@
       : { ok: true };
   }
 
+  function handleTabSwitcherHostMessage(request) {
+    if (!request) return null;
+    switch (request.action) {
+      case 'updateTabSwitcherThumbnail': return updateOpenSwitcherThumbnailFromMessage(request);
+      case 'advanceOpenTabSwitcherFromCommand': return advanceOpenSwitcherFromMessage(request);
+      case 'commitOpenTabSwitcherFromShortcutRelease': return commitOpenSwitcherFromShortcutReleaseMessage();
+      case 'openTabSwitcherFromCommand': return openSwitcherFromMessage(request);
+      case 'getOpenTabSwitcherState': return { ok: true, open: Boolean(document.getElementById(HOST_ID)) };
+      case 'setTabSwitcherCaptureVisibility': {
+        const guard = globalThis.QuickSwitchCaptureGuard;
+        return guard ? guard.setCaptureVisibilityInPage(Boolean(request.hidden), HOST_ID,
+          request.captureToken, Boolean(request.skipIfOpen)) : { ok: false, reason: 'capture-guard-unavailable' };
+      }
+      default: return null;
+    }
+  }
+  window._quickswitch_handleTabSwitcherHostMessage_2026_unique_ = handleTabSwitcherHostMessage;
+
   if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage) {
     const previousRuntimeMessageListener =
       window._quickswitch_tab_switcher_runtime_message_listener_2026_unique_;
@@ -439,26 +457,8 @@
       }
     }
     const runtimeMessageListener = (request, _sender, sendResponse) => {
-      if (!request) {
-        return;
-      }
-      if (request.action === 'updateTabSwitcherThumbnail') {
-        sendResponse(updateOpenSwitcherThumbnailFromMessage(request));
-        return true;
-      }
-      if (request.action === 'advanceOpenTabSwitcherFromCommand') {
-        sendResponse(advanceOpenSwitcherFromMessage(request));
-        return true;
-      }
-      if (request.action === 'commitOpenTabSwitcherFromShortcutRelease') {
-        sendResponse(commitOpenSwitcherFromShortcutReleaseMessage());
-        return true;
-      }
-      if (request.action !== 'openTabSwitcherFromCommand') {
-        return;
-      }
-      sendResponse(openSwitcherFromMessage(request));
-      return true;
+      const response = handleTabSwitcherHostMessage(request);
+      if (response) sendResponse(response);
     };
     window._quickswitch_tab_switcher_runtime_message_listener_2026_unique_ =
       runtimeMessageListener;
@@ -1878,7 +1878,7 @@
     }
 
     function switchToSelected() {
-      if (didRequestSwitch) {
+      if (didStartClosing || didRequestSwitch) {
         return false;
       }
       const selected = tabs[selectedIndex];
@@ -2188,6 +2188,7 @@
       delete host._quickswitchTabSwitcherUpdateThumbnail;
       delete host._quickswitchTabSwitcherCommitFromShortcutRelease;
     };
+    if (globalThis.QuickSwitchCaptureGuard) globalThis.QuickSwitchCaptureGuard.prepareHostForDisplay(host);
     document.documentElement.appendChild(host);
     window.addEventListener('keydown', handleKeydown, true);
     window.addEventListener('keyup', handleKeyup, true);

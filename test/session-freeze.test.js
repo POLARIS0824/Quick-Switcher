@@ -1,213 +1,8 @@
 'use strict';
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-
-const PANEL_SCRIPT_PATH = path.join(__dirname, '../content/panel.js');
-const PANEL_CODE = fs.readFileSync(PANEL_SCRIPT_PATH, 'utf8');
-
-function createMockElement(tagName) {
-  const children = [];
-  const listeners = new Map();
-  const el = {
-    tagName: (tagName || 'div').toUpperCase(),
-    style: {
-      setProperty(prop, val) {
-        el.style[prop] = val;
-      },
-      removeProperty(prop) {
-        delete el.style[prop];
-      }
-    },
-    dataset: {},
-    classList: {
-      add() {},
-      remove() {},
-      contains: () => false
-    },
-    setAttribute(k, v) {
-      el[k] = v;
-    },
-    getAttribute(k) {
-      return el[k] || null;
-    },
-    hasAttribute(k) {
-      return k in el;
-    },
-    removeAttribute(k) {
-      delete el[k];
-    },
-    querySelector(selector) {
-      function search(node) {
-        for (const child of (node.children || [])) {
-          if (selector && selector.includes('x-tab-switcher-close-btn')) {
-            if (child.className && child.className.includes('x-tab-switcher-close-btn')) {
-              return child;
-            }
-          }
-          const found = search(child);
-          if (found) return found;
-        }
-        return null;
-      }
-      return search(el);
-    },
-    querySelectorAll(selector) {
-      const results = [];
-      function search(node) {
-        for (const child of (node.children || [])) {
-          if (selector && selector.includes('.x-tab-switcher-card')) {
-            if (child.className && child.className.includes('x-tab-switcher-card')) {
-              if (!selector.includes(':not([data-removing="true"])') || child.dataset.removing !== 'true') {
-                results.push(child);
-              }
-            }
-          }
-          search(child);
-        }
-      }
-      search(el);
-      return results;
-    },
-    appendChild(child) {
-      children.push(child);
-      child.parentNode = el;
-      return child;
-    },
-    removeChild(child) {
-      const idx = children.indexOf(child);
-      if (idx !== -1) {
-        children.splice(idx, 1);
-        child.parentNode = null;
-      }
-      return child;
-    },
-    remove() {
-      if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
-        el.parentNode.removeChild(el);
-      }
-    },
-    get isConnected() {
-      let curr = el;
-      while (curr) {
-        if (curr.tagName === 'HTML') return true;
-        curr = curr.parentNode || curr.host;
-      }
-      return false;
-    },
-    attachShadow() {
-      const shadowRoot = createMockElement('shadow-root');
-      shadowRoot.host = el;
-      shadowRoot.parentNode = el;
-      el.shadowRoot = shadowRoot;
-      return shadowRoot;
-    },
-    addEventListener(type, listener) {
-      if (!listeners.has(type)) {
-        listeners.set(type, []);
-      }
-      listeners.get(type).push(listener);
-    },
-    removeEventListener(type, listener) {
-      const list = listeners.get(type);
-      if (list) {
-        const idx = list.indexOf(listener);
-        if (idx !== -1) list.splice(idx, 1);
-      }
-    },
-    dispatchEvent(event) {
-      const list = listeners.get(event && event.type);
-      if (list) {
-        list.forEach((l) => l(event));
-      }
-    },
-    children,
-    parentNode: null
-  };
-  return el;
-}
-
-function setupPanelTestEnvironment(sendMessageMock) {
-  const rootEl = createMockElement('html');
-  const bodyEl = createMockElement('body');
-  rootEl.appendChild(bodyEl);
-
-  const windowListeners = new Map();
-  const mockWindow = {
-    focus() {},
-    addEventListener(type, listener, useCapture) {
-      if (!windowListeners.has(type)) {
-        windowListeners.set(type, []);
-      }
-      windowListeners.get(type).push({ listener, useCapture });
-    },
-    removeEventListener(type, listener) {
-      const list = windowListeners.get(type);
-      if (list) {
-        const idx = list.findIndex((item) => item.listener === listener);
-        if (idx !== -1) list.splice(idx, 1);
-      }
-    },
-    dispatchWindowEvent(event) {
-      const list = windowListeners.get(event && event.type);
-      if (list) {
-        list.forEach(({ listener }) => listener(event));
-      }
-    },
-    getComputedStyle() {
-      return { getPropertyValue: () => '', colorScheme: 'light' };
-    },
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (id) => clearTimeout(id)
-  };
-
-  const mockDoc = {
-    hasFocus: () => true,
-    fullscreenElement: null,
-    activeElement: null,
-    documentElement: rootEl,
-    body: bodyEl,
-    createElement: (tag) => createMockElement(tag),
-    getElementById: (id) => rootEl.children.find((c) => c.id === id) || null,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    addEventListener() {},
-    removeEventListener() {}
-  };
-
-  const mockChrome = {
-    runtime: {
-      lastError: null,
-      sendMessage: sendMessageMock || ((msg, cb) => { if (cb) cb({ ok: true }); })
-    }
-  };
-
-  const sandbox = {
-    window: mockWindow,
-    document: mockDoc,
-    chrome: mockChrome,
-    console,
-    setTimeout,
-    clearTimeout,
-    Date,
-    Math,
-    Number,
-    String,
-    Boolean,
-    Array,
-    Set,
-    Map
-  };
-
-  vm.createContext(sandbox);
-  vm.runInContext(PANEL_CODE, sandbox);
-
-  return { sandbox, rootEl, mockChrome, mockWindow };
-}
+const { setupPanelTestEnvironment } = require('./helpers/panel-harness');
 
 // Test A: Session order freeze
 test('Test A: Session order freeze: panel DOM card order stays unchanged even if background MRU changes', () => {
@@ -350,54 +145,18 @@ test('Test C: Closing ignores thumbnail update: returns panel-closing and avoids
 });
 
 // Test D: Borrowed host activation suppressed from MRU; switching to host tab explicitly records MRU
-test('Test D: Borrowed host activation suppressed from MRU; switching to host tab explicitly records MRU', () => {
-  const mruList = [];
-  function recordRecentSwitcherTab(tab) {
-    const idx = mruList.findIndex((t) => t.id === tab.id);
-    if (idx !== -1) mruList.splice(idx, 1);
-    mruList.unshift(tab);
-  }
-
-  const internalSwitcherHostActivationTabIds = new Set();
-
-  // 1. Open switcher on borrowed host tab (id: 200)
-  const hostTab = { id: 200, windowId: 1, title: 'Host Tab' };
-  internalSwitcherHostActivationTabIds.add(hostTab.id);
-
-  // Chrome fires tabs.onActivated for tab 200
-  const activeInfo = { tabId: 200, windowId: 1 };
-  let recordedOnActivated = false;
-  if (internalSwitcherHostActivationTabIds.delete(activeInfo.tabId)) {
-    // Suppressed! Do not record MRU
-  } else {
-    recordRecentSwitcherTab(hostTab);
-    recordedOnActivated = true;
-  }
-
-  assert.equal(recordedOnActivated, false, 'Borrowed host activation must NOT record MRU');
-  assert.equal(internalSwitcherHostActivationTabIds.has(200), false, 'Set entry must be consumed once');
-  assert.equal(mruList.length, 0);
-
-  // 2. User chooses hostTab via switchToTab
-  let switchToTabRecorded = false;
-  function handleSwitchToTab(requestTabId) {
-    if (requestTabId === hostTab.id) {
-      recordRecentSwitcherTab(hostTab);
-      switchToTabRecorded = true;
-    }
-  }
-  handleSwitchToTab(200);
-
-  assert.equal(switchToTabRecorded, true, 'User selecting hostTab via switchToTab must record MRU');
-  assert.equal(mruList.length, 1);
-  assert.equal(mruList[0].id, 200);
-
-  // 3. Activation failure cleanup
-  const failedHostTab = { id: 300, windowId: 1 };
-  internalSwitcherHostActivationTabIds.add(failedHostTab.id);
-  // Activation fails -> cleanup from set
-  internalSwitcherHostActivationTabIds.delete(failedHostTab.id);
-  assert.equal(internalSwitcherHostActivationTabIds.has(300), false);
+const { createBackgroundHarness } = require('./helpers/background-harness');
+test('production borrowed activation preserves MRU until explicit selection', async () => {
+  const h = createBackgroundHarness({ tabs: [{ id: 10, windowId: 1, active: true, url: 'https://example.com/1' }, { id: 200, windowId: 1, url: 'https://example.com/host' }] });
+  await h.flush();
+  h.run('internalSwitcherHostActivationTabIds.add(200)');
+  const before = h.run('recentTabTracker.exportState()');
+  h.chrome.tabs.onActivated.emit({ tabId: 200, windowId: 1 });
+  await h.flush();
+  assert.equal(h.run('internalSwitcherHostActivationTabIds.has(200)'), false);
+  assert.equal(JSON.stringify(h.run('recentTabTracker.exportState()')), JSON.stringify(before));
+  await h.message({ action: 'switchToTab', tabId: 200, windowId: 1 });
+  assert.equal(h.run('getRecentTabsForSwitcher')([...h.tabs.values()], 200)[0].id, 200);
 });
 
 // Test E: Close model/view synchronization
@@ -505,4 +264,56 @@ test('Test F: Close failure keeps [A, B, C] in both UI and model', () => {
   // Commit selection: still selects Tab B (id: 20)
   host._quickswitchTabSwitcherCommitFromShortcutRelease();
   assert.equal(switchTargetTabId, 20, 'Failed close must keep Tab B in model and UI');
+});
+
+test('production panel cancels capture hiding before DOM insertion', () => {
+  const { sandbox, rootEl } = setupPanelTestEnvironment();
+  const guard = sandbox.QuickSwitchCaptureGuard;
+  const hostId = '_quickswitch_tab_switcher_host_2026_unique_';
+  guard.setCaptureVisibilityInPage(true, hostId, 'test-capture', false);
+  let visibleAtInsertion = null;
+  const append = rootEl.appendChild.bind(rootEl);
+  rootEl.appendChild = element => {
+    if (element.id === hostId) visibleAtInsertion = element.style.visibility !== 'hidden';
+    append(element);
+  };
+  sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({ tabs: [{ id: 10, title: 'A', url: 'https://example.com' }], selectedIndex: 0 });
+  const host = sandbox.document.getElementById(hostId);
+  assert.equal(visibleAtInsertion, true);
+  assert.equal(guard.setCaptureVisibilityInPage(false, hostId, 'test-capture', false).captureWasActive, false);
+  assert.equal(host.style.visibility, undefined);
+  host._quickswitchTabSwitcherCleanup();
+});
+
+for (const fallback of [false, true]) test(`production capture ${fallback ? 'script fallback' : 'message handler'} discards pixels when a panel opens`, async () => {
+  const { sandbox, rootEl } = setupPanelTestEnvironment();
+  const tab = { id: 10, windowId: 1, active: true, url: 'https://example.com' };
+  let injected = 0;
+  let visibilityDuringCapture;
+  const h = createBackgroundHarness({ tabs: [tab], configure(chrome) {
+    chrome.tabs.sendMessage = (id, request, cb) => cb(request.action === 'updateTabSwitcherThumbnail'
+      ? { ok: true } : fallback ? undefined : sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+    chrome.scripting.executeScript = (opts, cb) => {
+      injected++;
+      const source = '(' + opts.func.toString() + ')(...' + JSON.stringify(opts.args) + ')';
+      cb([{ result: vm.runInContext(source, sandbox) }]);
+    };
+    chrome.tabs.captureVisibleTab = (id, opts, cb) => {
+      sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({ tabs: [{ id: 10, title: 'A', url: tab.url }], selectedIndex: 0 });
+      visibilityDuringCapture = sandbox.document.getElementById('_quickswitch_tab_switcher_host_2026_unique_').style.visibility;
+      cb('data:image/jpeg;base64,IMAGE');
+    };
+  }});
+  sandbox.Date = h.context.Date;
+  sandbox.window.setTimeout = h.context.setTimeout;
+  sandbox.window.clearTimeout = h.context.clearTimeout;
+  await h.flush();
+  assert.equal(await h.run('captureSwitcherThumbnailForTab')(tab, 'command-immediate'), false);
+  assert.notEqual(visibilityDuringCapture, 'hidden');
+  assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://example.com")'), '');
+  const host = sandbox.document.getElementById('_quickswitch_tab_switcher_host_2026_unique_');
+  assert.equal(host.style.visibility, undefined);
+  assert.equal(Boolean(injected), fallback);
+  assert.equal(rootEl.dataset.quickswitchCaptureToken, undefined);
+  host._quickswitchTabSwitcherCleanup();
 });
