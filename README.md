@@ -45,3 +45,11 @@ node --test                       # 单元测试（node:test，无框架）
 ```
 
 目录结构：`background/`（命令编排、MRU tracker、截图管线）、`content/`（keyup 观察器、面板）、`pages/`（设置页、切换器弹窗宿主、port 桥）、`assets/`（占位图标）、`test/`（单元测试）。
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（SPDX：`GPL-3.0-only`）。允许使用、修改和商用；分发本项目或其修改版时，须遵守 GPL v3，包括保留版权与许可证声明、说明修改，并按许可证要求提供对应源码。
+
+Copyright (c) 2026 POLARIS0824（QuickSwitcher 原创代码与修改）。
+
+本项目包含复制或改编自 [Lumno](https://github.com/kubai087/lumno-extension) 的代码，原作者为 [kubai087](https://github.com/kubai087)，上游采用 [GPL-3.0](https://github.com/kubai087/lumno-extension/blob/main/LICENSE)。相关代码的原作者权利予以保留；具体复用范围见本文开头的来源说明。
