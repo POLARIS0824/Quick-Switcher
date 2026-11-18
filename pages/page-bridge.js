@@ -9,6 +9,7 @@
   let extensionPagePort = null;
   let extensionPagePortReconnectTimer = null;
   let extensionPagePortClosed = false;
+  let reconnectWhenVisible = false;
   let extensionPageTabId = null;
 
   function handleTabSwitcherCommandMessage(request) {
@@ -16,6 +17,10 @@
     if (request.action === 'armTabSwitcherShortcutRelease') {
       const observer = window._quickswitch_shortcut_key_observer_2026_unique_;
       return observer && observer.arm(request) || { ok: false };
+    }
+    if (request.action === 'disarmTabSwitcherShortcutRelease') {
+      const observer = window._quickswitch_shortcut_key_observer_2026_unique_;
+      return observer && typeof observer.disarm === 'function' ? observer.disarm() : { ok: true };
     }
     const handle = window._quickswitch_handleTabSwitcherHostMessage_2026_unique_;
     return typeof handle === 'function' ? handle(request) : null;
@@ -81,10 +86,30 @@
     if (extensionPagePortClosed || extensionPagePortReconnectTimer) {
       return;
     }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      reconnectWhenVisible = true;
+      return;
+    }
+    reconnectWhenVisible = false;
     extensionPagePortReconnectTimer = window.setTimeout(() => {
       extensionPagePortReconnectTimer = null;
       connectExtensionPagePort();
     }, 1000);
+  }
+
+  function handleDocumentVisibilityForPort() {
+    if (!extensionPagePortClosed &&
+        reconnectWhenVisible &&
+        !extensionPagePort &&
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'hidden') {
+      reconnectWhenVisible = false;
+      connectExtensionPagePort();
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleDocumentVisibilityForPort, true);
   }
 
   function connectExtensionPagePort() {
@@ -122,9 +147,13 @@
 
   window.addEventListener('pagehide', () => {
     extensionPagePortClosed = true;
+    reconnectWhenVisible = false;
     if (extensionPagePortReconnectTimer) {
       window.clearTimeout(extensionPagePortReconnectTimer);
       extensionPagePortReconnectTimer = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleDocumentVisibilityForPort, true);
     }
   }, true);
 

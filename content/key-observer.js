@@ -1,7 +1,10 @@
 (function() {
   const RUNTIME_KEY = '_quickswitch_shortcut_key_observer_2026_unique_';
-  const RUNTIME_VERSION = 1;
+  const RUNTIME_VERSION = 2;
   const chromeApi = typeof chrome !== 'undefined' ? chrome : null;
+  const sharedShortcut = typeof globalThis !== 'undefined' && globalThis.QuickSwitchShortcut
+    ? globalThis.QuickSwitchShortcut
+    : null;
   const previousRuntime = window[RUNTIME_KEY];
   try {
     if (previousRuntime && previousRuntime.version === RUNTIME_VERSION && previousRuntime.isAlive()) return;
@@ -28,6 +31,9 @@
   }
 
   function normalizeReleaseCode(value) {
+    if (sharedShortcut && typeof sharedShortcut.normalizeModifierOrKeyCode === 'function') {
+      return sharedShortcut.normalizeModifierOrKeyCode(value);
+    }
     const code = String(value || '');
     if (code === 'AltLeft' || code === 'AltRight') {
       return 'Alt';
@@ -123,8 +129,18 @@
     if (event && event.metaKey === false && armedReleaseKeys.includes('Meta')) {
       return 'Meta';
     }
+    if (event && event.shiftKey === false && armedReleaseKeys.includes('Shift')) {
+      return 'Shift';
+    }
     return '';
   }
+
+  const RELEASE_MODIFIER_FLAGS = [
+    ['Alt', 'altKey'],
+    ['Control', 'ctrlKey'],
+    ['Meta', 'metaKey'],
+    ['Shift', 'shiftKey']
+  ];
 
   function rememberTrustedShortcutRelease(event) {
     const releasedAt = Date.now();
@@ -132,15 +148,20 @@
     getShortcutReleaseCandidates(event).forEach((key) => {
       recentTrustedReleaseAtByKey.set(key, releasedAt);
     });
-    if (event && event.altKey === false) {
-      recentTrustedReleaseAtByKey.set('Alt', releasedAt);
+    if (!event) {
+      return;
     }
-    if (event && event.ctrlKey === false) {
-      recentTrustedReleaseAtByKey.set('Control', releasedAt);
-    }
-    if (event && event.metaKey === false) {
-      recentTrustedReleaseAtByKey.set('Meta', releasedAt);
-    }
+    // Only infer a modifier release when its keydown is newer than its last recorded release.
+    RELEASE_MODIFIER_FLAGS.forEach(([modifier, flag]) => {
+      if (event[flag] !== false) {
+        return;
+      }
+      const keydownAt = recentTrustedKeydownAtByKey.get(modifier);
+      const lastReleasedAt = recentTrustedReleaseAtByKey.get(modifier) || 0;
+      if (Number.isFinite(keydownAt) && keydownAt > lastReleasedAt) {
+        recentTrustedReleaseAtByKey.set(modifier, releasedAt);
+      }
+    });
   }
 
   function getBufferedReleasedShortcutKey(keys, commandStartedAt) {
@@ -156,6 +177,10 @@
         return false;
       }
       if (observedAt >= startedAt) {
+        const keydownAt = recentTrustedKeydownAtByKey.get(key);
+        if (Number.isFinite(keydownAt) && keydownAt > observedAt) {
+          return false;
+        }
         return true;
       }
       const isRecentDrift = (startedAt - observedAt) <= PRE_COMMAND_RELEASE_MAX_DRIFT_MS;
@@ -168,6 +193,11 @@
       }
       return true;
     }) || '';
+  }
+
+  function disarm() {
+    armedReleaseKeys = [];
+    return { ok: true };
   }
 
   function relayTabSwitcherShortcutRelease(key) {
@@ -207,6 +237,10 @@
   }
 
   const runtimeMessageListener = (request, _sender, sendResponse) => {
+    if (request && request.action === 'disarmTabSwitcherShortcutRelease') {
+      sendResponse(disarm());
+      return;
+    }
     const response = arm(request);
     if (response) sendResponse(response);
   };
@@ -227,11 +261,20 @@
     relayTabSwitcherShortcutRelease(key);
   }
 
+  function handleWindowBlur(event) {
+    if (event && event.target && event.target !== window) {
+      return;
+    }
+    recentTrustedKeydownAtByKey.clear();
+  }
+
   window.addEventListener('keydown', rememberTrustedShortcutKeydown, true);
   window.addEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
+  window.addEventListener('blur', handleWindowBlur, false);
   window[RUNTIME_KEY] = Object.freeze({
     version: RUNTIME_VERSION,
     arm,
+    disarm,
     isAlive() {
       try { return !disposed && Boolean(chromeApi && chromeApi.runtime && chromeApi.runtime.id); }
       catch (error) { return false; }
@@ -241,6 +284,7 @@
       armedReleaseKeys = [];
       window.removeEventListener('keydown', rememberTrustedShortcutKeydown, true);
       window.removeEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
+      window.removeEventListener('blur', handleWindowBlur, false);
       if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage &&
           typeof chromeApi.runtime.onMessage.removeListener === 'function') {
         try {

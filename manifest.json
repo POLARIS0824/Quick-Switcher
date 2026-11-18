@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QuickSwitcher",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "Fast, lightweight Alt+Q tab switcher with live thumbnails and seamless keyboard/mouse workflow.",
   "action": {
     "default_title": "QuickSwitcher",
@@ -27,6 +27,7 @@
         "<all_urls>"
       ],
       "js": [
+        "shared/shortcut.js",
         "content/key-observer.js"
       ],
       "run_at": "document_start",
@@ -57,6 +58,7 @@
     {
       "resources": [
         "assets/placeholder.svg",
+        "assets/icon-32.png",
         "_favicon/*"
       ],
       "matches": [

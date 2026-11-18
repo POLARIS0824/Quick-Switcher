@@ -1,6 +1,6 @@
 # Review 修复验收
 
-本轮为 `dev` 分支的 `1.5.3` 修复记录。浏览器 UI 验证由项目维护者执行，自动检查不代表真实浏览器行为已验收。
+本轮为 `main` 分支的 `1.5.4` 审计修复与验收记录。浏览器 UI 由项目维护者验收。
 
 ## 修改分组
 
@@ -26,15 +26,13 @@ Alt+Q 首次显示延迟：面板创建时取消正在进行的截图租约并�
 
 ## 自动验证
 
-- 本次全量检查：`node --test` 161/161 通过；36 个 JS 文件语法检查、`git diff --check`、manifest 资源引用、图标尺寸和 HTML 脚本引用校验通过。
+- `node --test` 覆盖旧存储迁移失败后重试、导航后收到旧面板退出消息、弹窗复用时延迟聚焦、原生模态框回退，以及普通与无痕标签的图标加载失败。
 - `node --test`：包含真实后台事件、注入超时和迟到成功、port 回放、截图恢复与过期、导航代次、SPA、旧日志脱敏、复制反馈、设置恢复等回归。
 - `node --test test/extension-page-capture.test.js test/thumbnail-activation.test.js`：组合生产后台、页面面板、capture guard 和 port 桥验证扩展页截图；模拟截图及租约获取期间的 A→B→A、借用宿主和其他窗口激活。修复前失败的断言在修复后通过。
 - `node --test test/panel-opening-latency.test.js`：组合生产快捷键入口、面板和截图模块，控制截图回调时间；覆盖慢截图、定时截图与打开面板重叠、排队的 command-immediate 截图。验证打开确认后面板可见，被打断的截图不会进入缓存，已有有效图片保留。三条回归修复前失败，修复后通过。
 - `node --test test/panel-cancel.test.js test/thumbnail-timeout.test.js test/background-recovery.test.js test/debug-logging.test.js test/popup-feedback.test.js test/key-observer-injection.test.js`：覆盖取消后真实 observer → 后台 → 面板提交链、跨窗口消息及脚本停顿、迟到响应、禁用冷启动、日志冷启动/失败重试/清空与写入竞态，以及可控注入时序。
-- 对 background、content、pages、test 下所有 JS 执行 `node --check`。
+- 对 shared、background、content、pages、test 下所有 JS 执行 `node --check`。
 - `git diff --check`；校验 manifest 引用和 PNG 实际尺寸。
-
-Node 的 Chrome / DOM 模拟不证明真实浏览器的键盘、绘制或截图表现。
 
 ## Chrome 手动清单
 
@@ -49,5 +47,6 @@ Node 的 Chrome / DOM 模拟不证明真实浏览器的键盘、绘制或截图�
 7. **取消与禁用**：按住 Alt 打开面板，按 Esc 后立即松开 Alt，重复数次，必须留在原标签。关闭扩展启用开关，待 service worker 休眠后再按 Alt+Q，不能打开面板或切换标签；重新启用后正常工作。
 8. **截图队列恢复**：在窗口 A 的普通测试页面 DevTools 中暂停页面 JavaScript 执行，再切到窗口 B 的正常页面，等待约 1 秒并打开面板，B 的缩略图仍应能更新。恢复 A 执行后，不能出现面板被旧截图隐藏或缓存错图。
 9. **日志冷启动**：产生几条日志后关闭 service worker DevTools，等待后台休眠，再打开设置页，应显示保留的日志数量。复制可取到记录；清空后重新打开设置页，旧记录不能重新出现。
+10. **模态框和弹窗**：使用默认弹窗模式，在打开了原生模态对话框的网页上触发 Alt+Q。确认独立弹窗可以用键盘和鼠标操作，按 Esc 回到原网页的对话框。再快速取消并重开弹窗，确认弹窗能接收焦点。
 
 反馈异常时提供：Chrome 版本、页面类型、复现步骤、期望和实际结果，以及 popup 中导出的脱敏日志；截图问题附实际卡片截图。

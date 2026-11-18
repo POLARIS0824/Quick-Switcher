@@ -14,6 +14,9 @@
   const CAPTURE_REASON_COMMAND_IMMEDIATE = 'command-immediate';
   const THUMBNAIL_TARGET_WIDTH = 320;
   const THUMBNAIL_TARGET_HEIGHT = 180;
+  // Guard against storing uncompressed multi-hundred-KB raw screenshots if
+  // OffscreenCanvas conversion fails on high-DPI displays.
+  const MAX_RAW_FALLBACK_DATA_URL_LENGTH = 180000;
 
   function waitForCapturePageResponse(promise, fallback, onLateResponse) {
     return new Promise(resolve => {
@@ -45,6 +48,10 @@
     return btoa(binary);
   }
 
+  function safeFallbackDataUrl(source) {
+    return source.length <= MAX_RAW_FALLBACK_DATA_URL_LENGTH ? source : '';
+  }
+
   async function prepareSwitcherThumbnailDataUrl(dataUrl) {
     const source = typeof dataUrl === 'string' ? dataUrl : '';
     if (!source.startsWith('data:image/')) {
@@ -53,13 +60,13 @@
     if (typeof OffscreenCanvas !== 'function' ||
         typeof createImageBitmap !== 'function' ||
         typeof fetch !== 'function') {
-      return source;
+      return safeFallbackDataUrl(source);
     }
     try {
       const response = await fetch(source);
       const blob = response && typeof response.blob === 'function' ? await response.blob() : null;
       if (!blob) {
-        return source;
+        return safeFallbackDataUrl(source);
       }
       const bitmap = await createImageBitmap(blob);
       const sourceWidth = Math.max(1, bitmap.width || 1);
@@ -82,7 +89,7 @@
         if (typeof bitmap.close === 'function') {
           bitmap.close();
         }
-        return source;
+        return safeFallbackDataUrl(source);
       }
       context.imageSmoothingEnabled = true;
       context.imageSmoothingQuality = 'high';
@@ -107,7 +114,7 @@
       const buffer = await outputBlob.arrayBuffer();
       return `data:${outputBlob.type || 'image/webp'};base64,${arrayBufferToBase64(buffer)}`;
     } catch (error) {
-      return source;
+      return safeFallbackDataUrl(source);
     }
   }
 
@@ -135,7 +142,9 @@
   function createThumbnailPipeline(deps) {
     const options = deps && typeof deps === 'object' ? deps : {};
     const chromeApi = options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-    const tracker = options.tracker || null;
+    const getTracker = typeof options.getTrackerForTab === 'function'
+      ? options.getTrackerForTab
+      : () => options.tracker || null;
     const getResolvedTabUrl = typeof options.getResolvedTabUrl === 'function'
       ? options.getResolvedTabUrl
       : () => '';
@@ -162,24 +171,39 @@
       ? options.getTabCaptureGeneration : () => 0;
     const getWindowCaptureGeneration = typeof options.getWindowCaptureGeneration === 'function'
       ? options.getWindowCaptureGeneration : () => 0;
+    const canCaptureTab = typeof options.canCaptureTab === 'function'
+      ? options.canCaptureTab
+      : null;
 
     const thumbnailTimersByTabId = new Map();
     const thumbnailPriorityByTabId = new Map();
     let thumbnailCaptureChain = Promise.resolve(false);
     let lastCaptureAt = 0;
 
-    function getSwitcherThumbnailForTab(tabId, url) {
+    function resolveTracker(tab) {
+      return getTracker(tab) || options.tracker || null;
+    }
+
+    function notifyPersistIfNonIncognito(tab) {
+      if (!tab || tab.incognito !== true) {
+        schedulePersistState();
+      }
+    }
+
+    function getSwitcherThumbnailForTab(tabId, url, tab) {
+      const tracker = resolveTracker(tab);
       if (!tracker || typeof tracker.getThumbnail !== 'function') {
         return '';
       }
       return tracker.getThumbnail(tabId, url);
     }
 
-    function getSwitcherThumbnailStateForTab(tabId, url) {
+    function getSwitcherThumbnailStateForTab(tabId, url, tab) {
+      const tracker = resolveTracker(tab);
       if (tracker && typeof tracker.getThumbnailState === 'function') {
         return tracker.getThumbnailState(tabId, url);
       }
-      const dataUrl = getSwitcherThumbnailForTab(tabId, url);
+      const dataUrl = getSwitcherThumbnailForTab(tabId, url, tab);
       return {
         status: dataUrl ? 'ok' : 'missing',
         reason: '',
@@ -200,7 +224,7 @@
           updatedAt: 0
         };
       }
-      return getSwitcherThumbnailStateForTab(tab.id, url);
+      return getSwitcherThumbnailStateForTab(tab.id, url, tab);
     }
 
     function isSwitcherThumbnailRefreshNeeded(state) {
@@ -283,7 +307,7 @@
         clearSwitcherThumbnailPriority(tabId);
         return false;
       }
-      const state = getSwitcherThumbnailStateForTab(tabId, url);
+      const state = getSwitcherThumbnailStateForTab(tabId, url, tab);
       if (!isSwitcherThumbnailRefreshNeeded(state)) {
         clearSwitcherThumbnailPriority(tabId);
         return false;
@@ -293,6 +317,7 @@
     }
 
     function markSwitcherThumbnailStatus(tab, status, requestReason, failureReason) {
+      const tracker = resolveTracker(tab);
       if (!tracker || typeof tracker.setThumbnailStatus !== 'function') {
         return false;
       }
@@ -304,13 +329,41 @@
         reason: failureReason || requestReason || ''
       });
       if (didSet) {
-        schedulePersistState();
+        notifyPersistIfNonIncognito(tab);
       }
       return didSet;
     }
 
     function canCaptureSwitcherThumbnail(tab) {
       return getSwitcherThumbnailCaptureFailureReason(tab) === '';
+    }
+
+    function isRestrictedThumbnailUrl(url) {
+      const lower = String(url || '').toLowerCase();
+      if (lower.startsWith('chrome://') ||
+          lower.startsWith('edge://') ||
+          lower.startsWith('brave://') ||
+          lower.startsWith('vivaldi://') ||
+          lower.startsWith('opera://') ||
+          lower.startsWith('devtools://') ||
+          lower.startsWith('view-source:') ||
+          lower.startsWith('chrome-search://') ||
+          lower.startsWith('about:') ||
+          lower.startsWith('data:') ||
+          lower.startsWith('blob:')) {
+        return true;
+      }
+      try {
+        const parsed = new URL(url);
+        const host = parsed.hostname.toLowerCase();
+        const path = parsed.pathname.toLowerCase();
+        return (host === 'chrome.google.com' && path.startsWith('/webstore')) ||
+          host === 'chromewebstore.google.com' ||
+          (host === 'microsoftedge.microsoft.com' && path.startsWith('/addons')) ||
+          host === 'addons.opera.com';
+      } catch (error) {
+        return false;
+      }
     }
 
     function getSwitcherThumbnailCaptureFailureReason(tab) {
@@ -321,6 +374,12 @@
         return 'untracked-tab';
       }
       const url = getResolvedTabUrl(tab);
+      if (isRestrictedThumbnailUrl(url)) {
+        return 'restricted-url';
+      }
+      if (canCaptureTab && !canCaptureTab(tab)) {
+        return 'restricted-url';
+      }
       try {
         const parsed = new URL(url);
         const protocol = String(parsed.protocol || '').toLowerCase();
@@ -354,27 +413,25 @@
       if (!tab || typeof tab.id !== 'number') {
         return;
       }
+      const tracker = resolveTracker(tab);
       const url = getResolvedTabUrl(tab);
-      const existingState = getSwitcherThumbnailStateForTab(tab.id, url);
-      // If already ok with image, keep it ok - do not touch it
+      const existingState = getSwitcherThumbnailStateForTab(tab.id, url, tab);
       if (existingState && existingState.status === 'ok' && existingState.dataUrl) {
         return;
       }
-      // If it has image data (e.g. from before but status was marked pending), restore ok
       if (existingState && existingState.dataUrl && existingState.dataUrl.startsWith('data:image/')) {
         if (tracker && typeof tracker.setThumbnail === 'function') {
           tracker.setThumbnail(tab.id, existingState.dataUrl, existingState.capturedAt || Date.now(), {
             url
           });
-          schedulePersistState();
+          notifyPersistIfNonIncognito(tab);
         }
         return;
       }
-      // If it was pending without an image, revert to missing so it doesn't get stuck in pending or failed
       if (existingState && existingState.status === 'pending') {
         if (tracker && typeof tracker.setThumbnail === 'function') {
           tracker.setThumbnail(tab.id, '', 0, { url });
-          schedulePersistState();
+          notifyPersistIfNonIncognito(tab);
         }
       }
     }
@@ -435,7 +492,7 @@
     function enqueueSwitcherThumbnailCapture(tab, reason) {
       const url = getResolvedTabUrl(tab);
       const existingState = tab && typeof tab.id === 'number'
-        ? getSwitcherThumbnailStateForTab(tab.id, url)
+        ? getSwitcherThumbnailStateForTab(tab.id, url, tab)
         : null;
       if (!existingState || existingState.status !== 'ok' || !existingState.dataUrl) {
         markSwitcherThumbnailStatus(tab, 'pending', reason, '');
@@ -475,11 +532,6 @@
       });
     }
 
-    // Between the initial active-tab check and the actual captureVisibleTab
-    // call sit several async hops (state query, panel-hide paint wait); the
-    // visible tab can change underneath (e.g. the borrow-host flow switches
-    // focus right after starting a pre-capture). Re-read the tab at storage
-    // time so pixels are never attributed to a tab that is no longer visible.
     function verifyCapturedTabStillActive(tabId, resolvedTab, captureWindowId) {
       return new Promise((resolve) => {
         if (!chromeApi || !chromeApi.tabs || typeof chromeApi.tabs.get !== 'function') {
@@ -543,9 +595,13 @@
         if (typeof chromeApi.tabs.get === 'function') {
           resolvedTab = await new Promise(resolve => chromeApi.tabs.get(tabId, fresh =>
             resolve(chromeApi.runtime && chromeApi.runtime.lastError ? null : fresh)));
+          if (!resolvedTab) {
+            return false;
+          }
         }
         const failure = getSwitcherThumbnailCaptureFailureReason(resolvedTab);
         if (failure) return fail(failure);
+        const tracker = resolveTracker(resolvedTab);
         const windowId = resolvedTab.windowId;
         const url = getResolvedTabUrl(resolvedTab);
         const generation = getTabCaptureGeneration(tabId);
@@ -560,8 +616,6 @@
         const guard = await waitForCapturePageResponse(
           setTabSwitcherCaptureVisibility(resolvedTab, true, token, true), timeout,
           lateGuard => {
-            // A delayed page can acquire a lease after the queue has moved on.
-            // Release only this token; the document guard preserves newer leases.
             if (lateGuard && lateGuard.ok === true && !lateGuard.skipped) {
               return waitForCapturePageResponse(setTabSwitcherCaptureVisibility(resolvedTab, false, token, false), timeout);
             }
@@ -573,7 +627,6 @@
         if (!Number.isFinite(expiresAt)) return fail('capture-guard-unavailable');
         if (guard.hiddenExistingHost) await waitForTabSwitcherCapturePaint();
         if (Date.now() >= expiresAt) return fail('capture-guard-expired');
-        // Check visibility and URL again after the asynchronous guard/paint hops.
         const before = await verifyCapturedTabStillActive(tabId, resolvedTab, windowId);
         if (!before || getResolvedTabUrl(before) !== url || before.status === 'loading' || captureChanged()) return fail('tab-changed-during-capture');
         lastCaptureAt = Date.now();
@@ -587,8 +640,6 @@
             });
           } catch (error) { clearTimeout(timer); resolve({ ok: false, reason: 'capture-visible-tab-failed' }); }
         });
-        // A panel can open while Chrome is taking the screenshot. Only an
-        // uninterrupted document lease proves these pixels exclude the panel.
         const release = await waitForCapturePageResponse(
           setTabSwitcherCaptureVisibility(resolvedTab, false, captureToken, false), timeout);
         captureToken = '';
@@ -602,7 +653,7 @@
         if (!thumbnail || !tracker || typeof tracker.setThumbnail !== 'function') return fail('empty-thumbnail-data');
         const didSet = tracker.setThumbnail(tabId, thumbnail, Date.now(), { url });
         if (!didSet) return fail('thumbnail-cache-rejected');
-        schedulePersistState();
+        notifyPersistIfNonIncognito(fresh);
         if (isSwitcherCommandCaptureReason(reason)) {
           postTabSwitcherThumbnailUpdate(fresh, { tabId, url, thumbnail, thumbnailStatus: 'ok', thumbnailReason: '' }).catch(() => {});
         }
@@ -640,7 +691,7 @@
       const requestReason = hasPriority ? `priority-${reason || 'visible'}` : reason;
       clearScheduledSwitcherThumbnailCapture(tab.id);
       const url = getResolvedTabUrl(tab);
-      const existingState = getSwitcherThumbnailStateForTab(tab.id, url);
+      const existingState = getSwitcherThumbnailStateForTab(tab.id, url, tab);
       if (!existingState || existingState.status !== 'ok' || !existingState.dataUrl) {
         markSwitcherThumbnailStatus(tab, 'pending', requestReason, '');
       }
@@ -648,6 +699,7 @@
       const request = {
         tabId: tab.id,
         windowId: tab.windowId,
+        incognito: Boolean(tab.incognito),
         reason: requestReason || '',
         requestedAt: Date.now()
       };
@@ -655,7 +707,8 @@
         thumbnailTimersByTabId.delete(tab.id);
         enqueueSwitcherThumbnailCapture({
           id: request.tabId,
-          windowId: request.windowId
+          windowId: request.windowId,
+          incognito: request.incognito
         }, request.reason).catch(() => {});
       }, delay);
       thumbnailTimersByTabId.set(tab.id, timer);
@@ -676,6 +729,7 @@
 
   return Object.freeze({
     CAPTURE_REASON_COMMAND_IMMEDIATE,
+    MAX_RAW_FALLBACK_DATA_URL_LENGTH,
     createThumbnailPipeline,
     prepareSwitcherThumbnailDataUrl
   });

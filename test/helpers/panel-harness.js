@@ -2,7 +2,114 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const SHORTCUT_CODE = fs.readFileSync(path.join(__dirname, '../../shared/shortcut.js'), 'utf8');
 const PANEL_CODE = fs.readFileSync(path.join(__dirname, '../../content/panel.js'), 'utf8');
+
+function toCamelDatasetKey(attrName) {
+  return attrName
+    .slice(5)
+    .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+}
+
+function getElementAttributeValue(node, attrName) {
+  if (!node) return null;
+  if (attrName.startsWith('data-')) {
+    const dsKey = toCamelDatasetKey(attrName);
+    if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, dsKey)) {
+      return String(node.dataset[dsKey]);
+    }
+  }
+  if (typeof node.getAttribute === 'function') {
+    const val = node.getAttribute(attrName);
+    if (val !== null && val !== undefined) {
+      return String(val);
+    }
+  }
+  return null;
+}
+
+function matchesCompoundSelector(node, compound) {
+  if (!node || !compound) return false;
+  let rest = compound.trim();
+
+  // Extract :not(...) clauses first
+  const notClauses = [];
+  rest = rest.replace(/:not\(([^)]+)\)/g, (_, inner) => {
+    notClauses.push(inner.trim());
+    return '';
+  });
+  for (const neg of notClauses) {
+    if (matchesCompoundSelector(node, neg)) {
+      return false;
+    }
+  }
+
+  // Extract [attr] or [attr="val"] clauses
+  const attrClauses = [];
+  rest = rest.replace(/\[([a-zA-Z0-9_-]+)(?:=["']?([^"'\]]*)["']?)?\]/g, (_, name, value) => {
+    attrClauses.push({ name, value });
+    return '';
+  });
+  for (const attr of attrClauses) {
+    const actual = getElementAttributeValue(node, attr.name);
+    if (attr.value === undefined) {
+      if (actual === null) return false;
+    } else if (actual !== attr.value) {
+      return false;
+    }
+  }
+
+  // Extract #id
+  const idMatches = rest.match(/#[a-zA-Z0-9_-]+/g) || [];
+  rest = rest.replace(/#[a-zA-Z0-9_-]+/g, '');
+  for (const idToken of idMatches) {
+    if (node.id !== idToken.slice(1)) return false;
+  }
+
+  // Extract .class
+  const classMatches = rest.match(/\.[a-zA-Z0-9_-]+/g) || [];
+  rest = rest.replace(/\.[a-zA-Z0-9_-]+/g, '');
+  if (classMatches.length > 0) {
+    const classes = String(node.className || '').split(/\s+/).filter(Boolean);
+    for (const clsToken of classMatches) {
+      if (!classes.includes(clsToken.slice(1))) return false;
+    }
+  }
+
+  // Remaining token is tagName (if any)
+  const tag = rest.trim();
+  if (tag && tag !== '*') {
+    if (String(node.tagName || '').toUpperCase() !== tag.toUpperCase()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesSelectorChain(node, rootBoundary, selectorText) {
+  const groups = String(selectorText || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return groups.some((group) => {
+    const parts = group.split(/\s+/).filter(Boolean);
+    if (!parts.length) return false;
+    if (!matchesCompoundSelector(node, parts[parts.length - 1])) {
+      return false;
+    }
+    let cursor = node.parentNode;
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      while (cursor && cursor !== rootBoundary && !matchesCompoundSelector(cursor, parts[i])) {
+        cursor = cursor.parentNode;
+      }
+      if (!cursor || !matchesCompoundSelector(cursor, parts[i])) {
+        return false;
+      }
+      cursor = cursor.parentNode;
+    }
+    return true;
+  });
+}
 
 function createMockElement(tagName) {
   const children = [];
@@ -21,15 +128,25 @@ function createMockElement(tagName) {
     },
     dataset: {},
     classList: {
-      add() {},
-      remove() {},
-      contains: () => false
+      add(cls) {
+        const set = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+        set.add(cls);
+        el.className = Array.from(set).join(' ');
+      },
+      remove(cls) {
+        const set = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+        set.delete(cls);
+        el.className = Array.from(set).join(' ');
+      },
+      contains(cls) {
+        return String(el.className || '').split(/\s+/).includes(cls);
+      }
     },
     setAttribute(k, v) {
       el[k] = v;
     },
     getAttribute(k) {
-      return el[k] || null;
+      return el[k] !== undefined ? el[k] : null;
     },
     hasAttribute(k) {
       return k in el;
@@ -37,13 +154,14 @@ function createMockElement(tagName) {
     removeAttribute(k) {
       delete el[k];
     },
+    get firstChild() {
+      return children.length > 0 ? children[0] : null;
+    },
     querySelector(selector) {
       function search(node) {
         for (const child of (node.children || [])) {
-          if (selector && selector.includes('x-tab-switcher-close-btn')) {
-            if (child.className && child.className.includes('x-tab-switcher-close-btn')) {
-              return child;
-            }
+          if (matchesSelectorChain(child, el, selector)) {
+            return child;
           }
           const found = search(child);
           if (found) return found;
@@ -56,12 +174,8 @@ function createMockElement(tagName) {
       const results = [];
       function search(node) {
         for (const child of (node.children || [])) {
-          if (selector && selector.includes('.x-tab-switcher-card')) {
-            if (child.className && child.className.includes('x-tab-switcher-card')) {
-              if (!selector.includes(':not([data-removing="true"])') || child.dataset.removing !== 'true') {
-                results.push(child);
-              }
-            }
+          if (matchesSelectorChain(child, el, selector)) {
+            results.push(child);
           }
           search(child);
         }
@@ -70,6 +184,9 @@ function createMockElement(tagName) {
       return results;
     },
     appendChild(child) {
+      if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
+        child.parentNode.removeChild(child);
+      }
       children.push(child);
       child.parentNode = el;
       return child;
@@ -163,6 +280,7 @@ function setupPanelTestEnvironment(sendMessageMock, clock = { Date, setTimeout, 
   };
 
   const mockDoc = {
+    defaultView: mockWindow,
     hasFocus: () => true,
     fullscreenElement: null,
     activeElement: null,
@@ -170,8 +288,8 @@ function setupPanelTestEnvironment(sendMessageMock, clock = { Date, setTimeout, 
     body: bodyEl,
     createElement: (tag) => createMockElement(tag),
     getElementById: (id) => rootEl.children.find((c) => c.id === id) || null,
-    querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelector: (sel) => rootEl.querySelector(sel),
+    querySelectorAll: (sel) => rootEl.querySelectorAll(sel),
     addEventListener() {},
     removeEventListener() {}
   };
@@ -188,6 +306,7 @@ function setupPanelTestEnvironment(sendMessageMock, clock = { Date, setTimeout, 
     document: mockDoc,
     chrome: mockChrome,
     console,
+    URL,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     Date: clock.Date,
@@ -197,14 +316,16 @@ function setupPanelTestEnvironment(sendMessageMock, clock = { Date, setTimeout, 
     Boolean,
     Array,
     Set,
-    Map
+    Map,
+    Object
   };
 
   vm.createContext(sandbox);
+  vm.runInContext(SHORTCUT_CODE, sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../content/capture-guard.js'), 'utf8'), sandbox);
   vm.runInContext(PANEL_CODE, sandbox);
 
-  return { sandbox, rootEl, mockChrome, mockWindow };
+  return { sandbox, rootEl, mockChrome, mockWindow, mockDoc };
 }
 
-module.exports = { setupPanelTestEnvironment };
+module.exports = { setupPanelTestEnvironment, createMockElement };

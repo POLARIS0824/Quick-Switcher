@@ -1,10 +1,18 @@
 (function(root, factory) {
-  const api = factory();
+  let sharedShortcut = root && root.QuickSwitchShortcut ? root.QuickSwitchShortcut : null;
+  if (!sharedShortcut && typeof require === 'function') {
+    try {
+      sharedShortcut = require('../shared/shortcut.js');
+    } catch (error) {
+      sharedShortcut = null;
+    }
+  }
+  const api = factory(sharedShortcut);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
   root.QuickSwitchPanelCore = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function() {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function(sharedShortcut) {
   function clampSelectedIndex(index, length) {
     if (length <= 0) {
       return 0;
@@ -61,7 +69,6 @@
   }
 
   function nextSelectedIndexAfterRemoval(removedIndex, selectedIndex, length) {
-    // `length` is the list size after the removal.
     if (length <= 0) {
       return 0;
     }
@@ -84,7 +91,7 @@
     return Number.isFinite(offset) && offset !== 0 ? offset : 1;
   }
 
-  function normalizeTabSwitcherShortcutKey(value) {
+  function fallbackNormalizeTriggerKey(value) {
     const key = String(value || '').trim().toLowerCase();
     const aliases = {
       comma: ',',
@@ -94,12 +101,16 @@
       return: 'enter',
       esc: 'escape',
       space: ' ',
-      spacebar: ' '
+      spacebar: ' ',
+      up: 'arrowup',
+      down: 'arrowdown',
+      left: 'arrowleft',
+      right: 'arrowright'
     };
     return aliases[key] || key;
   }
 
-  function normalizeTabSwitcherShortcutCode(value) {
+  function fallbackNormalizeCode(value) {
     const code = String(value || '');
     if (/^Key[A-Z]$/.test(code)) {
       return code.slice(3).toLowerCase();
@@ -123,7 +134,7 @@
     return aliases[code] || '';
   }
 
-  function getTabSwitcherShortcutModifier(value) {
+  function fallbackGetModifier(value) {
     const token = String(value || '').trim().toLowerCase();
     if (token === 'alt' || token === 'option') {
       return { eventKey: 'Alt', flag: 'altKey' };
@@ -140,7 +151,7 @@
     return null;
   }
 
-  function parseTabSwitcherShortcut(value) {
+  function fallbackParseShortcut(value) {
     const shortcutText = String(value || 'Alt+Q').trim();
     const parts = shortcutText
       .split('+')
@@ -150,24 +161,16 @@
     const symbolTrigger = hasSymbolModifiers
       ? shortcutText.replace(/[⌥⌃⌘⇧]/g, '').replace(/^\++/, '').trim()
       : '';
-    const triggerKey = normalizeTabSwitcherShortcutKey(symbolTrigger || parts.pop() || 'Q');
+    const triggerKey = fallbackNormalizeTriggerKey(symbolTrigger || parts.pop() || 'Q');
     const modifiers = hasSymbolModifiers
       ? Array.from(shortcutText).map((token) => {
-        if (token === '⌥') {
-          return { eventKey: 'Alt', flag: 'altKey' };
-        }
-        if (token === '⌃') {
-          return { eventKey: 'Control', flag: 'ctrlKey' };
-        }
-        if (token === '⌘') {
-          return { eventKey: 'Meta', flag: 'metaKey' };
-        }
-        if (token === '⇧') {
-          return { eventKey: 'Shift', flag: 'shiftKey' };
-        }
+        if (token === '⌥') return { eventKey: 'Alt', flag: 'altKey' };
+        if (token === '⌃') return { eventKey: 'Control', flag: 'ctrlKey' };
+        if (token === '⌘') return { eventKey: 'Meta', flag: 'metaKey' };
+        if (token === '⇧') return { eventKey: 'Shift', flag: 'shiftKey' };
         return null;
       }).filter(Boolean)
-      : parts.map(getTabSwitcherShortcutModifier).filter(Boolean);
+      : parts.map(fallbackGetModifier).filter(Boolean);
     const commitModifier = modifiers.find((modifier) => modifier.eventKey !== 'Shift') || modifiers[0] || null;
     return {
       triggerKey,
@@ -176,21 +179,44 @@
     };
   }
 
-  function isTabSwitcherShortcutTriggerEvent(shortcut, event) {
-    const eventKeys = [
-      normalizeTabSwitcherShortcutKey(event && event.key),
-      normalizeTabSwitcherShortcutCode(event && event.code)
-    ].filter(Boolean);
-    return eventKeys.includes(shortcut.triggerKey);
-  }
+  const normalizeTabSwitcherShortcutKey = sharedShortcut && typeof sharedShortcut.normalizeTriggerKeyLower === 'function'
+    ? sharedShortcut.normalizeTriggerKeyLower
+    : fallbackNormalizeTriggerKey;
 
-  function isTabSwitcherCommitModifierPressed(shortcut, event) {
-    return Boolean(shortcut.commitModifierFlag && event && event[shortcut.commitModifierFlag] === true);
-  }
+  const normalizeTabSwitcherShortcutCode = sharedShortcut && typeof sharedShortcut.normalizeCodeToTriggerKeyLower === 'function'
+    ? sharedShortcut.normalizeCodeToTriggerKeyLower
+    : fallbackNormalizeCode;
 
-  // The command itself already advanced the selection once when it opened the
-  // panel, so the first trigger-key keydown observed in the page must be
-  // swallowed while the modifier is still held.
+  const parseTabSwitcherShortcut = sharedShortcut && typeof sharedShortcut.parseTabSwitcherShortcut === 'function'
+    ? (value) => {
+      const parsed = sharedShortcut.parseTabSwitcherShortcut(value);
+      return {
+        triggerKey: parsed.triggerKey,
+        commitModifierEventKey: parsed.commitModifierEventKey,
+        commitModifierFlag: parsed.commitModifierFlag
+      };
+    }
+    : fallbackParseShortcut;
+
+  const isTabSwitcherShortcutTriggerEvent = sharedShortcut && typeof sharedShortcut.isTabSwitcherShortcutTriggerEvent === 'function'
+    ? sharedShortcut.isTabSwitcherShortcutTriggerEvent
+    : function fallbackIsTrigger(shortcut, event) {
+      if (!shortcut || !shortcut.triggerKey || !event) return false;
+      const normKey = normalizeTabSwitcherShortcutKey(event.key);
+      if (normKey && normKey === shortcut.triggerKey) return true;
+      if (normKey && normKey !== 'dead' && normKey !== 'unidentified' && /^[a-z0-9]$/.test(normKey)) {
+        return false;
+      }
+      const normCode = normalizeTabSwitcherShortcutCode(event.code);
+      return Boolean(normCode && normCode === shortcut.triggerKey);
+    };
+
+  const isTabSwitcherCommitModifierPressed = sharedShortcut && typeof sharedShortcut.isTabSwitcherCommitModifierPressed === 'function'
+    ? sharedShortcut.isTabSwitcherCommitModifierPressed
+    : function fallbackIsModifierPressed(shortcut, event) {
+      return Boolean(shortcut && shortcut.commitModifierFlag && event && event[shortcut.commitModifierFlag] === true);
+    };
+
   function createShortcutSuppressor(shortcut, initiallySuppressed) {
     let suppressed = initiallySuppressed === true;
     return Object.freeze({
@@ -241,15 +267,9 @@
   const calculateNextRowIndex = PANEL_CORE.calculateNextRowIndex || ((current) => current);
   const nextSelectedIndexAfterRemoval = PANEL_CORE.nextSelectedIndexAfterRemoval ||
     ((removedIndex, selectedIndex, length) => {
-      if (length <= 0) {
-        return 0;
-      }
-      if (removedIndex < selectedIndex) {
-        return clampSelectedIndex(selectedIndex - 1, length);
-      }
-      if (removedIndex === selectedIndex) {
-        return Math.max(0, Math.min(selectedIndex, length - 1));
-      }
+      if (length <= 0) return 0;
+      if (removedIndex < selectedIndex) return clampSelectedIndex(selectedIndex - 1, length);
+      if (removedIndex === selectedIndex) return Math.max(0, Math.min(selectedIndex, length - 1));
       return clampSelectedIndex(selectedIndex, length);
     });
   const normalizeAdvanceOffset = PANEL_CORE.normalizeAdvanceOffset || (() => 1);
@@ -295,35 +315,16 @@
     return 'data:image/svg+xml,' + encodeURIComponent(INLINE_PLACEHOLDER_ICON_SVG);
   }
 
-  function getFaviconServiceRetryUrl(pageUrl, failedSrc) {
-    if (!pageUrl || !chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.getURL !== 'function') {
-      return '';
-    }
-    try {
-      const parsed = new URL(pageUrl);
-      const protocol = String(parsed.protocol || '').toLowerCase();
-      if (protocol !== 'http:' && protocol !== 'https:') {
-        return '';
-      }
-    } catch (error) {
-      return '';
-    }
-    const serviceUrl = `${chromeApi.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
-    return String(failedSrc || '') === serviceUrl ? '' : serviceUrl;
-  }
-
   function applyFaviconImageFallback(img) {
     const stage = Number(img.dataset.faviconFallbackStage || '0');
     if (stage < 1) {
       img.dataset.faviconFallbackStage = '1';
-      const retryUrl = getFaviconServiceRetryUrl(img.dataset.faviconPageUrl, img.getAttribute('src'));
+      const retryUrl = img.dataset.faviconRetryUrl;
       if (retryUrl) {
-        // The direct favicon URL failed; the profile's own favicon service may
-        // still have an icon recorded for this page.
         img.src = retryUrl;
         return;
       }
-      img.src = getFaviconPlaceholderUrl(1);
+      img.src = getFaviconPlaceholderUrl(0);
       return;
     }
     if (stage < 2) {
@@ -334,14 +335,13 @@
     img.dataset.broken = 'true';
     img.removeAttribute('src');
   }
-  const PANEL_LOCALE = (function() {
+
+  function resolvePanelLocale(uiLanguage) {
+    if (uiLanguage === 'zh' || uiLanguage === 'en') {
+      return uiLanguage;
+    }
     const language = String((typeof navigator !== 'undefined' && navigator.language) || '').toLowerCase();
     return language.indexOf('zh') === 0 ? 'zh' : 'en';
-  })();
-
-  function getMessage(key, fallback) {
-    const bundle = PANEL_MESSAGES[PANEL_LOCALE] || PANEL_MESSAGES.en;
-    return bundle[key] || PANEL_MESSAGES.en[key] || fallback;
   }
 
   const switcherThemeMediaQuery = typeof window.matchMedia === 'function'
@@ -361,20 +361,35 @@
     }
   }
 
-  function handleExistingSwitcher(context) {
-    const existingHost = document.getElementById(HOST_ID);
+  function cleanupAndRemoveExistingHost(existingHost) {
     if (!existingHost) {
-      return false;
-    }
-    if (context && context.advanceOnExisting === true && typeof existingHost._quickswitchTabSwitcherAdvance === 'function') {
-      existingHost._quickswitchTabSwitcherAdvance();
-      return true;
+      return;
     }
     const cleanup = existingHost._quickswitchTabSwitcherCleanup;
     if (typeof cleanup === 'function') {
       cleanup();
     }
     existingHost.remove();
+  }
+
+  function handleExistingSwitcher(context) {
+    const existingHost = document.getElementById(HOST_ID);
+    if (!existingHost) {
+      return false;
+    }
+    // Never swallow a fresh open command into a dying host that is mid-fade-out!
+    if (existingHost.dataset && existingHost.dataset.closing === 'true') {
+      cleanupAndRemoveExistingHost(existingHost);
+      return false;
+    }
+    if (context && context.advanceOnExisting === true && typeof existingHost._quickswitchTabSwitcherAdvance === 'function') {
+      if (existingHost._quickswitchTabSwitcherAdvance() === true) {
+        return true;
+      }
+      cleanupAndRemoveExistingHost(existingHost);
+      return false;
+    }
+    cleanupAndRemoveExistingHost(existingHost);
     return true;
   }
 
@@ -388,7 +403,7 @@
 
   function advanceOpenSwitcherFromMessage(request) {
     const host = document.getElementById(HOST_ID);
-    if (!host || typeof host._quickswitchTabSwitcherAdvance !== 'function') {
+    if (!host || (host.dataset && host.dataset.closing === 'true') || typeof host._quickswitchTabSwitcherAdvance !== 'function') {
       return {
         ok: true,
         open: false,
@@ -399,7 +414,7 @@
     const didAdvance = host._quickswitchTabSwitcherAdvance(request && request.offset);
     return {
       ok: true,
-      open: true,
+      open: didAdvance === true,
       advanced: didAdvance === true,
       suppressed: didAdvance === false
     };
@@ -434,7 +449,10 @@
       case 'advanceOpenTabSwitcherFromCommand': return advanceOpenSwitcherFromMessage(request);
       case 'commitOpenTabSwitcherFromShortcutRelease': return commitOpenSwitcherFromShortcutReleaseMessage();
       case 'openTabSwitcherFromCommand': return openSwitcherFromMessage(request);
-      case 'getOpenTabSwitcherState': return { ok: true, open: Boolean(document.getElementById(HOST_ID)) };
+      case 'getOpenTabSwitcherState': {
+        const host = document.getElementById(HOST_ID);
+        return { ok: true, open: Boolean(host && (!host.dataset || host.dataset.closing !== 'true')) };
+      }
       case 'setTabSwitcherCaptureVisibility': {
         const guard = globalThis.QuickSwitchCaptureGuard;
         return guard ? guard.setCaptureVisibilityInPage(Boolean(request.hidden), HOST_ID,
@@ -667,18 +685,14 @@
     return null;
   }
 
-  // `auto` keeps the page-sniffed/system behavior; `light`/`dark` lock the
-  // panel regardless of what the host page does. Set per open from settings.
-  let switcherPanelThemeOverride = 'auto';
-
   function normalizeSwitcherPanelTheme(value) {
     const theme = String(value || '').trim().toLowerCase();
     return theme === 'light' || theme === 'dark' ? theme : 'auto';
   }
 
-  function resolveSwitcherTheme() {
-    if (switcherPanelThemeOverride === 'light' || switcherPanelThemeOverride === 'dark') {
-      return switcherPanelThemeOverride;
+  function resolveSwitcherTheme(themeOverride) {
+    if (themeOverride === 'light' || themeOverride === 'dark') {
+      return themeOverride;
     }
     const pageTheme = detectSwitcherPageTheme();
     if (pageTheme) {
@@ -687,16 +701,16 @@
     return getSystemSwitcherTheme();
   }
 
-  function applySwitcherTheme(panel) {
+  function applySwitcherTheme(panel, themeOverride) {
     if (!panel) {
       return;
     }
-    const resolved = resolveSwitcherTheme();
+    const resolved = resolveSwitcherTheme(themeOverride);
     panel.setAttribute('data-theme', resolved);
     panel.style.setProperty('color-scheme', resolved);
   }
 
-  function createSwitcherThemeController(panel) {
+  function createSwitcherThemeController(panel, themeOverride) {
     const themeAttrFilter = [
       'class',
       'style',
@@ -719,7 +733,7 @@
 
     function refreshSwitcherTheme() {
       if (!destroyed) {
-        applySwitcherTheme(panel);
+        applySwitcherTheme(panel, themeOverride);
       }
     }
 
@@ -908,6 +922,26 @@
     panel.style.setProperty('--x-tab-switcher-visible-scale', formatSwitcherScale(visibleScale));
   }
 
+  function hasOpenTopLayerElement(selector, root = document) {
+    try {
+      return Boolean(root.querySelector(selector));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function hasOpenModalDialog() {
+    let root = document;
+    while (root) {
+      if (hasOpenTopLayerElement('dialog:modal', root)) {
+        return true;
+      }
+      const focused = root.activeElement;
+      root = focused && (focused.shadowRoot || chromeApi?.dom?.openOrClosedShadowRoot?.(focused));
+    }
+    return false;
+  }
+
   function buildStyles() {
     return `
       :host {
@@ -926,8 +960,6 @@
         -webkit-user-drag: none !important;
         user-drag: none !important;
       }
-      /* Cards are the only mouse surface: a trusted click jumps straight to
-      that tab. Hovering never touches the keyboard-selected card. */
       #${PANEL_ID} .x-tab-switcher-card {
         pointer-events: auto !important;
         cursor: pointer;
@@ -942,6 +974,7 @@
       }
       #${PANEL_ID} {
         all: unset;
+        box-sizing: border-box;
         --x-tab-switcher-accent: #2563eb;
         --x-tab-switcher-card-width: clamp(136px, calc((100vw - 68px) / var(--x-tab-count, 5)), 204px);
         --x-tab-switcher-gap: 6px;
@@ -967,7 +1000,6 @@
         position: fixed;
         left: var(--x-tab-switcher-center-left, 50%);
         top: var(--x-tab-switcher-center-top, 50%);
-        transform: translate3d(-50%, -50%, 0) scale(var(--x-tab-switcher-visible-scale));
         transform-origin: center center;
         z-index: 2147483647;
         width: fit-content;
@@ -1017,6 +1049,7 @@
       }
       .x-tab-switcher-card {
         all: unset;
+        box-sizing: border-box;
         width: var(--x-tab-switcher-card-width);
         min-width: var(--x-tab-switcher-card-width);
         max-width: var(--x-tab-switcher-card-width);
@@ -1030,7 +1063,11 @@
         padding: var(--x-tab-switcher-padding-card);
         color: #172033;
         box-shadow: none;
-        transition: border-color 140ms ease, background 140ms ease, box-shadow var(--x-tab-switcher-motion-card);
+        transition: opacity 120ms ease, border-color 140ms ease, background 140ms ease, box-shadow var(--x-tab-switcher-motion-card);
+      }
+      .x-tab-switcher-card[data-closing="true"] {
+        opacity: 0.55;
+        pointer-events: none !important;
       }
       .x-tab-switcher-card[data-active="true"] {
         transform: none;
@@ -1157,9 +1194,6 @@
       .x-tab-switcher-thumb img[data-kind="thumbnail"][data-entering="true"] {
         opacity: 0;
       }
-      .x-tab-switcher-thumb img[data-kind="thumbnail"][data-exiting="true"] {
-        opacity: 0;
-      }
       .x-tab-switcher-thumb img[data-broken="true"] {
         display: none;
       }
@@ -1244,7 +1278,6 @@
           --x-tab-switcher-meta-inline-padding: 2px;
           --x-tab-switcher-title-icon-size: 13px;
           --x-tab-switcher-title-icon-gap: 4px;
-          top: 50%;
           max-width: calc(100vw - 10px);
           padding: var(--x-tab-switcher-padding-panel);
         }
@@ -1377,7 +1410,7 @@
     }
 
     function createPlaceholderImage(className, alt) {
-      const img = createImage(className, getFaviconPlaceholderUrl(1), alt, '', false, false, true);
+      const img = createImage(className, getFaviconPlaceholderUrl(0), alt, '', false, false, true);
       img.dataset.faviconFallbackStage = '1';
       return img;
     }
@@ -1388,11 +1421,14 @@
       const img = favicon
         ? createImage(className, favicon, alt, '', false, false, true)
         : createPlaceholderImage(className, alt);
-      img.dataset.faviconPageUrl = String(tab.url || '');
+      img.dataset.faviconRetryUrl = String(tab.faviconRetryUrl || '');
       return img;
     }
 
     function buildThumbChildren(thumbEl, tab, previousThumbnail, entering) {
+      const existingCloseBtn = Array.from(thumbEl.children || []).find(
+        (child) => child && child.className && String(child.className).includes('x-tab-switcher-close-btn')
+      ) || null;
       while (thumbEl.firstChild) {
         thumbEl.removeChild(thumbEl.firstChild);
       }
@@ -1407,6 +1443,9 @@
         fallback.className = 'x-tab-switcher-fallback';
         fallback.appendChild(createFaviconImage('x-tab-switcher-favicon', tab));
         thumbEl.appendChild(fallback);
+      }
+      if (existingCloseBtn) {
+        thumbEl.appendChild(existingCloseBtn);
       }
     }
 
@@ -1543,9 +1582,6 @@
       if (!panel || !listEl || destroyed) {
         return;
       }
-      // Keep the column count in sync with the live list so closing cards
-      // shrinks the panel (animated by the list width transition) instead of
-      // leaving it at its opening width with spare space.
       panel.style.setProperty('--x-tab-count', String(Math.max(1, Math.min(5, tabs.length))));
       while (listEl.firstChild) {
         listEl.removeChild(listEl.firstChild);
@@ -1579,8 +1615,6 @@
         if (destroyed || !panel) {
           return;
         }
-        // Flush the hidden style first so the visibility flip below actually
-        // runs the entrance transition instead of painting the final state.
         void panel.offsetWidth;
         panel.dataset.visible = 'true';
       },
@@ -1649,10 +1683,15 @@
           }
         }
         requestFrame(() => {
-          if (destroyed || !tabs[index] || tabs[index].id !== tabId) {
+          if (destroyed) {
             return;
           }
-          const enteringCard = getButtons()[index] || null;
+          // Re-resolve index dynamically in case an earlier card was closed mid-frame!
+          const liveIndex = tabs.findIndex((item) => item && item.id === tabId);
+          if (liveIndex < 0) {
+            return;
+          }
+          const enteringCard = getButtons()[liveIndex] || null;
           const enteringImg = enteringCard
             ? enteringCard.querySelector('img[data-kind="thumbnail"][data-entering="true"]')
             : null;
@@ -1661,10 +1700,14 @@
           }
           const timer = win.setTimeout(() => {
             timers.delete(timer);
-            if (destroyed || !tabs[index] || tabs[index].id !== tabId) {
+            if (destroyed) {
               return;
             }
-            const settledCard = getButtons()[index] || null;
+            const settledIndex = tabs.findIndex((item) => item && item.id === tabId);
+            if (settledIndex < 0) {
+              return;
+            }
+            const settledCard = getButtons()[settledIndex] || null;
             const exitingImg = settledCard
               ? settledCard.querySelector('img[data-kind="thumbnail"][data-exiting="true"]')
               : null;
@@ -1696,8 +1739,6 @@
     panel.setAttribute('role', 'listbox');
     panel.setAttribute('aria-label', options.ariaLabel);
     panel.dataset.visible = 'false';
-    // Columns per row caps at 5; extra cards flow into additional grid rows
-    // (7 cards = 5 + 2, 10 cards = 5 + 5), keeping every card full width.
     panel.style.setProperty('--x-tab-count', String(Math.max(1, Math.min(5, tabs.length))));
     listEl = doc.createElement('div');
     listEl.className = 'x-tab-switcher-list';
@@ -1718,9 +1759,6 @@
         }
       }
       if (!document.hasFocus()) {
-        // A native surface (permission prompt, omnibox, another app) holds the
-        // keyboard focus; the page would never see the modifier release, so a
-        // keyboard-only panel would be dead on arrival. Route to popup window.
         return { ok: false, reason: 'page-not-focused' };
       }
     } else {
@@ -1731,49 +1769,82 @@
       }
     }
     if (document.fullscreenElement) {
-      // The fullscreen element replaces the whole viewport, so an overlay
-      // attached to <html> would never be painted. Route to the dedicated
-      // popup window instead — the video keeps playing undisturbed.
       return { ok: false, reason: 'page-fullscreen' };
     }
     const focusedElement = document.activeElement;
     if (focusedElement && focusedElement.tagName === 'SELECT') {
-      // A focused <select> may open its dropdown as a native popup window
-      // that paints above every page layer and consumes all keystrokes in
-      // its own menu loop, leaving an in-page panel visible but dead. Route
-      // to the dedicated popup window, like fullscreen does.
       return { ok: false, reason: 'page-select-popup' };
     }
+    if (hasOpenModalDialog()) {
+      return { ok: false, reason: 'page-top-layer-modal' };
+    }
+    const previousFocusedFrame = focusedElement &&
+      (focusedElement.tagName === 'IFRAME' || focusedElement.tagName === 'FRAME')
+      ? focusedElement
+      : null;
     if (handleExistingSwitcher(context)) {
       return { ok: true, reason: 'already-open' };
     }
     const tabs = Array.isArray(context.tabs)
-      ? context.tabs.filter((tab) => tab && typeof tab.id === 'number').slice(0, 10)
+      ? context.tabs.filter((tab) => tab && Number.isInteger(tab.id)).slice(0, 10)
       : [];
     if (!tabs.length) {
       return { ok: false, reason: 'empty' };
     }
+    const locale = resolvePanelLocale(context.uiLanguage);
+    const getMessage = (key, fallback) => {
+      const bundle = PANEL_MESSAGES[locale] || PANEL_MESSAGES.en;
+      return bundle[key] || PANEL_MESSAGES.en[key] || fallback;
+    };
+
     const shortcut = parseTabSwitcherShortcut(context.shortcut);
     const shortcutSuppressor = typeof createShortcutSuppressor === 'function'
       ? createShortcutSuppressor(shortcut, context.suppressInitialShortcutAdvance === true)
       : null;
 
     const host = document.createElement('div');
+    const canElevateWithPopover = typeof host.showPopover === 'function';
+    if (!canElevateWithPopover && hasOpenTopLayerElement('[popover]:popover-open')) {
+      return { ok: false, reason: 'page-top-layer-modal' };
+    }
+
     host.id = HOST_ID;
+    host.setAttribute('tabindex', '-1');
+    host.tabIndex = -1;
+    if (shortcut.commitModifierEventKey) {
+      host.dataset.commitModifierKey = shortcut.commitModifierEventKey;
+    }
+    if (shortcut.commitModifierFlag) {
+      host.dataset.commitModifierFlag = shortcut.commitModifierFlag;
+    }
     host.style.cssText = [
       'all: initial !important',
       'position: fixed !important',
       'inset: 0 !important',
+      'width: 100vw !important',
+      'height: 100vh !important',
+      'max-width: none !important',
+      'max-height: none !important',
+      'margin: 0 !important',
+      'padding: 0 !important',
+      'border: 0 !important',
+      'outline: none !important',
+      'background: transparent !important',
+      'overflow: visible !important',
       'z-index: 2147483647 !important',
       'pointer-events: none !important',
       'contain: layout style paint !important'
     ].join(';');
+    if (canElevateWithPopover) {
+      host.setAttribute('popover', 'manual');
+    }
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'closed' }) : host;
     const style = document.createElement('style');
     style.textContent = buildStyles();
     shadow.appendChild(style);
 
     let didRequestSwitch = false;
+    let deferredCloseId = null;
     let didStartClosing = false;
     const SWITCHER_EXIT_FADE_MS = 110;
 
@@ -1811,17 +1882,13 @@
       host.remove();
       return { ok: false, reason: 'panel-view-unavailable' };
     }
-    // Both land before the theme controller starts and the entrance reveal,
-    // so the panel paints in its final theme/accent from the first frame.
-    switcherPanelThemeOverride = normalizeSwitcherPanelTheme(context.panelTheme);
+    const themeOverride = normalizeSwitcherPanelTheme(context.panelTheme);
     const panelAccent = normalizeAccentCss(context.panelAccentRgb);
     if (panelAccent) {
       panel.style.setProperty('--x-tab-switcher-accent', panelAccent);
     }
     applySwitcherViewportPlacement(panel, window);
     applySwitcherZoomCompensation(panel, context.tabZoomFactor, getSwitcherVisualViewportScale(window));
-    // Zoom compensation lands before the entrance transition starts, so the
-    // panel grows from its final compensated size instead of animating the fix.
     tabSwitcherView.reveal();
 
     function syncSwitcherZoomCompensation() {
@@ -1829,7 +1896,7 @@
       applySwitcherZoomCompensation(panel, context.tabZoomFactor, getSwitcherVisualViewportScale(window));
     }
 
-    const switcherThemeController = createSwitcherThemeController(panel);
+    const switcherThemeController = createSwitcherThemeController(panel, themeOverride);
     switcherThemeController.start();
 
     function renderSelection() {
@@ -1853,15 +1920,64 @@
       }
     }
 
-    function close() {
+    function disarmLocalKeyObserver() {
+      const localObserver = window._quickswitch_shortcut_key_observer_2026_unique_;
+      if (localObserver && typeof localObserver.disarm === 'function') {
+        try {
+          localObserver.disarm();
+        } catch (error) {
+          // Ignore stale observer context.
+        }
+      }
+    }
+
+    function notifyBackgroundPanelClosed(closeReason) {
+      if (didRequestSwitch || !chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== 'function') {
+        return;
+      }
+      const fallbackSelected = tabs[selectedIndex];
+      const payload = {
+        action: 'notifyTabSwitcherPanelClosed',
+        closeReason: typeof closeReason === 'string' ? closeReason : '',
+        fallbackTargetTabId: fallbackSelected && typeof fallbackSelected.id === 'number' ? fallbackSelected.id : null,
+        deferredCloseId
+      };
+      try {
+        chromeApi.runtime.sendMessage(payload, () => {
+          void (chromeApi.runtime && chromeApi.runtime.lastError);
+        });
+      } catch (error) {
+        // Ignore stale extension context.
+      }
+    }
+
+    function restoreFocusedFrame() {
+      if (!previousFocusedFrame ||
+          previousFocusedFrame.isConnected === false ||
+          typeof previousFocusedFrame.focus !== 'function') {
+        return;
+      }
+      try {
+        previousFocusedFrame.focus({ preventScroll: true });
+      } catch (focusError) {
+        try {
+          previousFocusedFrame.focus();
+        } catch {}
+      }
+    }
+
+    function close(closeReason) {
       if (didStartClosing) {
         return;
       }
       didStartClosing = true;
-      // Listeners detach first so the fade-out window is inert; the panel
-      // element survives until the exit transition has run, then everything
-      // else (view, theme observer, host) goes in one cleanup.
+      host.dataset.closing = 'true';
+      disarmLocalKeyObserver();
       detachSwitcherEventListeners();
+      if (closeReason === 'escape') {
+        restoreFocusedFrame();
+      }
+      notifyBackgroundPanelClosed(closeReason);
       if (!panel || !panel.isConnected) {
         host.remove();
         return;
@@ -1881,13 +1997,36 @@
       if (didStartClosing || didRequestSwitch) {
         return false;
       }
-      const selected = tabs[selectedIndex];
+      let selected = tabs[selectedIndex];
+      if (selected && pendingCloseTabIds.has(selected.id)) {
+        let replacementIndex = -1;
+        for (let i = selectedIndex + 1; i < tabs.length; i += 1) {
+          if (tabs[i] && !pendingCloseTabIds.has(tabs[i].id)) {
+            replacementIndex = i;
+            break;
+          }
+        }
+        if (replacementIndex === -1) {
+          for (let i = selectedIndex - 1; i >= 0; i -= 1) {
+            if (tabs[i] && !pendingCloseTabIds.has(tabs[i].id)) {
+              replacementIndex = i;
+              break;
+            }
+          }
+        }
+        if (replacementIndex === -1) {
+          close('empty');
+          return false;
+        }
+        selectedIndex = replacementIndex;
+        selected = tabs[selectedIndex];
+      }
       if (!selected || typeof selected.id !== 'number') {
-        close();
+        close('empty');
         return false;
       }
       didRequestSwitch = true;
-      close();
+      close('switch');
       if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== 'function') {
         return true;
       }
@@ -1895,7 +2034,8 @@
         chromeApi.runtime.sendMessage({
           action: 'switchToTab',
           tabId: selected.id,
-          windowId: typeof selected.windowId === 'number' ? selected.windowId : null
+          windowId: typeof selected.windowId === 'number' ? selected.windowId : null,
+          deferredCloseId
         }, () => {
           void (chromeApi.runtime && chromeApi.runtime.lastError);
         });
@@ -1970,16 +2110,21 @@
         tabSwitcherView.removeTabAt(curIdx);
         selectedIndex = nextSelectedIndexAfterRemoval(curIdx, selectedIndex, tabs.length);
         if (!tabs.length) {
-          close();
+          close('empty');
           return;
         }
         renderSelection();
       }
 
       if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== 'function') {
-        finalizeClosing();
+        finalizeClosing(false);
         return true;
       }
+
+      const remainingAfterClose = tabs.length - 1;
+      const nextSelectedIdx = nextSelectedIndexAfterRemoval(position, selectedIndex, remainingAfterClose);
+      const remainingCandidates = tabs.filter((_, idx) => idx !== position);
+      const fallbackCandidate = remainingCandidates[nextSelectedIdx] || remainingCandidates[0] || null;
 
       let settled = false;
       const safetyTimer = window.setTimeout(() => {
@@ -1992,7 +2137,9 @@
       try {
         chromeApi.runtime.sendMessage({
           action: 'closeTab',
-          tabId: target.id
+          tabId: target.id,
+          remainingCount: remainingAfterClose,
+          fallbackTargetTabId: fallbackCandidate && typeof fallbackCandidate.id === 'number' ? fallbackCandidate.id : null
         }, (response) => {
           if (settled) {
             return;
@@ -2002,6 +2149,9 @@
           const error = chromeApi.runtime && chromeApi.runtime.lastError;
           const reason = String((response && response.reason) || (error && error.message) || '').toLowerCase();
           if ((response && response.ok === true) || reason.includes('no tab with id')) {
+            if (response && response.ok === true && typeof response.deferredCloseId === 'string') {
+              deferredCloseId = response.deferredCloseId;
+            }
             finalizeClosing();
           } else {
             revertClosing();
@@ -2112,7 +2262,7 @@
       }
       if (event.key === 'Escape') {
         stopHandledKeyEvent(event);
-        close();
+        close('escape');
       }
     }
 
@@ -2141,20 +2291,12 @@
     }
 
     function handleDocumentVisibilityChange() {
-      // The switcher is transient on the focused tab; a keyboard-only panel
-      // has no outside-click close, so retire it when its host tab is hidden.
       if (document.visibilityState === 'hidden') {
-        close();
+        close('visibilitychange');
       }
     }
 
     function handleWindowBlur(event) {
-      // Once keyboard focus moves to a native surface (a permission prompt,
-      // the omnibox, another app), the page can never see the modifier
-      // release; retire instead of hanging.
-      // Ignore blur events originating from elements within the page
-      // (e.g. text inputs, buttons losing focus when the user clicks a card).
-      // A genuine window blur event targets window (or document).
       if (event && event.target && event.target !== window && event.target !== document) {
         return;
       }
@@ -2162,7 +2304,7 @@
         return;
       }
       if (!didRequestSwitch) {
-        close();
+        close('blur');
       }
     }
 
@@ -2184,12 +2326,42 @@
 
     host._quickswitchTabSwitcherCleanup = function() {
       detachSwitcherEventListeners();
+      if (canElevateWithPopover && typeof host.hidePopover === 'function') {
+        try {
+          host.hidePopover();
+        } catch (error) {
+          // Ignore if already hidden or detached.
+        }
+      }
       tabSwitcherView.destroy();
+      delete host._quickswitchTabSwitcherAdvance;
       delete host._quickswitchTabSwitcherUpdateThumbnail;
       delete host._quickswitchTabSwitcherCommitFromShortcutRelease;
     };
     if (globalThis.QuickSwitchCaptureGuard) globalThis.QuickSwitchCaptureGuard.prepareHostForDisplay(host);
     document.documentElement.appendChild(host);
+    if (canElevateWithPopover) {
+      try {
+        host.showPopover();
+      } catch (error) {
+        // Continues normally via z-index if showPopover is rejected.
+      }
+    }
+    if (previousFocusedFrame) {
+      try {
+        if (typeof previousFocusedFrame.blur === 'function') {
+          previousFocusedFrame.blur();
+        }
+        window.focus();
+        if (typeof host.focus === 'function') {
+          try {
+            host.focus({ preventScroll: true });
+          } catch (focusError) {
+            host.focus();
+          }
+        }
+      } catch {}
+    }
     window.addEventListener('keydown', handleKeydown, true);
     window.addEventListener('keyup', handleKeyup, true);
     window.addEventListener('blur', handleWindowBlur, false);

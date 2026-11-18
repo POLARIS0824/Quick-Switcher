@@ -23,3 +23,8 @@ coverage/
 # Packed extension artifacts
 *.zip
 *.crx
+
+# Local patches and audit logs
+*.patch
+.audit/
+decisions.tsv

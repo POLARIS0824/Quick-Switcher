@@ -7,7 +7,7 @@
     command: 'Shortcut triggered', 'blind-switch': 'Blind switch', open: 'Open complete',
     fallback: 'In-page overlay unavailable', switch: 'Tab switch', release: 'Shortcut modifier release'
   });
-  const REASONS = new Set(['page-not-focused', 'page-fullscreen', 'page-select-popup', 'invalid-tab',
+  const REASONS = new Set(['page-not-focused', 'page-fullscreen', 'page-select-popup', 'page-top-layer-modal', 'invalid-tab',
     'scripting-unavailable', 'tab-query-failed', 'blind-switch-exception', 'tab_switcher_missing', 'tab_switcher_host_missing', 'extension-page-timeout',
     'extension-page-post-failed', 'tabs-update-failed', 'window-update-failed']);
   const SAFE_MESSAGES = new Set(['Switch to tab requested', 'Switch result',
@@ -32,7 +32,7 @@
       if (Number.isSafeInteger(details[key])) safe[key] = details[key];
     }
     for (const key of ['ok', 'didCommit']) if (typeof details[key] === 'boolean') safe[key] = details[key];
-    if (['Alt', 'Control', 'Meta'].includes(details.key)) safe.key = details.key;
+    if (['Alt', 'Control', 'Meta', 'Shift'].includes(details.key)) safe.key = details.key;
     if (REASONS.has(details.reason)) safe.reason = details.reason;
     for (const [urlKey, hostKey] of [['url', 'hostname'], ['targetUrl', 'targetHostname']]) {
       const value = hostname(details[urlKey] || (typeof details[hostKey] === 'string' ? `https://${details[hostKey]}/` : ''));

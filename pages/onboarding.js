@@ -2,6 +2,12 @@
   'use strict';
 
   const STORAGE_LANG_KEY = 'quickswitcher_onboarding_lang';
+  const SHARED_SETTINGS = typeof globalThis !== 'undefined' && globalThis.QuickSwitchSettings
+    ? globalThis.QuickSwitchSettings
+    : null;
+  const UI_LANG_SYNC_KEY = SHARED_SETTINGS
+    ? SHARED_SETTINGS.STORAGE_KEYS.UI_LANGUAGE
+    : 'uiLanguage';
 
   const I18N = {
     zh: {
@@ -16,7 +22,7 @@
       detailCommit: '松开 Alt 修饰键，或者直接按下回车',
       labelReleaseAlt: '松开',
       actionClose: '关闭标签页',
-      detailClose: '鼠标悬停卡片右上角，左键点击 ❌ 即可直接关闭；或使用键盘 Delete / Backspace',
+      detailClose: '鼠标悬停卡片右上角，左键点击 ❌ 即可直接关闭；右键卡片或按 Delete / Backspace 同样生效',
       labelCloseKey: '左键 ❌',
       actionCancel: '取消并关闭面板',
       detailCancel: '放弃切换，保持停留在当前标签页',
@@ -30,7 +36,7 @@
       feat2Desc: '无缝适配系统及所在网页的深浅主题，提供 5 款精心调配的强调色与 3 档卡片密度。',
       feat3Title: '特殊页面无缝支持',
       feat3Desc: '在 Chrome 内部页、新建标签页或全屏视频等受限场景下，通过迷你弹窗保障一致体验。',
-      customTitle: '喜欢使用 Ctrl+Q 或其他快捷键？',
+      customTitle: '想要更换其他快捷键组合？',
       customDesc: 'Chrome 允许您在原生扩展快捷键页面随时调整或重新绑定该快捷键。',
       btnShortcutsText: '配置快捷键',
       btnShortcutsCopied: '已复制网址到剪贴板',
@@ -50,7 +56,7 @@
       detailCommit: 'Release Alt modifier key, or press Enter',
       labelReleaseAlt: 'Release',
       actionClose: 'Close Tab',
-      detailClose: 'Hover over card top-right and left-click ❌ to close; or press Delete / Backspace',
+      detailClose: 'Hover over card top-right and left-click ❌, right-click card, or press Delete / Backspace',
       labelCloseKey: 'Left-click ❌',
       actionCancel: 'Cancel and Dismiss',
       detailCancel: 'Discard switch and stay on the current tab',
@@ -64,7 +70,7 @@
       feat2Desc: 'Seamlessly matches system and host page color themes, with 5 accent colors and 3 card density options.',
       feat3Title: 'Special Pages Support',
       feat3Desc: 'Maintains a consistent, uninterrupted experience on chrome:// pages, new tab pages, and full-screen videos.',
-      customTitle: 'Prefer Ctrl+Q or another shortcut?',
+      customTitle: 'Prefer another shortcut combination?',
       customDesc: 'Chrome lets you customize and rebind this shortcut in the native extensions shortcuts page.',
       btnShortcutsText: 'Configure Shortcuts',
       btnShortcutsCopied: 'URL copied to clipboard',
@@ -75,6 +81,8 @@
   };
 
   let currentLang = 'en';
+  let didManualLanguageSwitch = false;
+  let copyFeedbackTimer = null;
 
   function getInitialLang() {
     try {
@@ -95,11 +103,26 @@
     }
   }
 
-  function applyLanguage(lang) {
+  function applyLanguage(lang, persistToSync) {
+    if (persistToSync) {
+      didManualLanguageSwitch = true;
+    }
+    if (copyFeedbackTimer !== null) {
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = null;
+    }
     currentLang = lang === 'zh' ? 'zh' : 'en';
     try {
       localStorage.setItem(STORAGE_LANG_KEY, currentLang);
     } catch (e) {}
+
+    if (persistToSync && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync && typeof chrome.storage.sync.set === 'function') {
+      try {
+        chrome.storage.sync.set({ [UI_LANG_SYNC_KEY]: currentLang }, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      } catch (e) {}
+    }
 
     const strings = I18N[currentLang];
     document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
@@ -146,32 +169,29 @@
     }
   }
 
-  // Version badge from manifest
   const versionBadge = document.getElementById('version-badge');
-  if (chrome && chrome.runtime && typeof chrome.runtime.getManifest === 'function') {
+  if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function') {
     const manifest = chrome.runtime.getManifest();
     if (manifest && manifest.version) {
       versionBadge.textContent = `v${manifest.version}`;
     }
   }
 
-  // Language buttons
   const btnZh = document.getElementById('lang-btn-zh');
   const btnEn = document.getElementById('lang-btn-en');
   if (btnZh) {
-    btnZh.addEventListener('click', () => applyLanguage('zh'));
+    btnZh.addEventListener('click', () => applyLanguage('zh', true));
   }
   if (btnEn) {
-    btnEn.addEventListener('click', () => applyLanguage('en'));
+    btnEn.addEventListener('click', () => applyLanguage('en', true));
   }
 
-  // Configure shortcuts button
   const shortcutsBtn = document.getElementById('open-shortcuts-btn');
   const shortcutsBtnText = document.getElementById('btn-shortcuts-text');
   if (shortcutsBtn) {
     shortcutsBtn.addEventListener('click', () => {
       const targetUrl = 'chrome://extensions/shortcuts';
-      if (chrome && chrome.tabs && typeof chrome.tabs.create === 'function') {
+      if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
         try {
           chrome.tabs.create({ url: targetUrl }, () => {
             if (chrome.runtime && chrome.runtime.lastError) {
@@ -192,16 +212,29 @@
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(text).then(() => {
         if (shortcutsBtnText) {
-          const original = shortcutsBtnText.textContent;
+          if (copyFeedbackTimer !== null) {
+            clearTimeout(copyFeedbackTimer);
+          }
           shortcutsBtnText.textContent = I18N[currentLang].btnShortcutsCopied;
-          setTimeout(() => {
-            shortcutsBtnText.textContent = original;
+          copyFeedbackTimer = setTimeout(() => {
+            copyFeedbackTimer = null;
+            shortcutsBtnText.textContent = I18N[currentLang].btnShortcutsText;
           }, 2000);
         }
       }).catch(() => {});
     }
   }
 
-  // Initialize language
-  applyLanguage(getInitialLang());
+  applyLanguage(getInitialLang(), false);
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync && typeof chrome.storage.sync.get === 'function') {
+    chrome.storage.sync.get([UI_LANG_SYNC_KEY], (res) => {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        return;
+      }
+      if (!didManualLanguageSwitch && res && (res[UI_LANG_SYNC_KEY] === 'zh' || res[UI_LANG_SYNC_KEY] === 'en')) {
+        applyLanguage(res[UI_LANG_SYNC_KEY], false);
+      }
+    });
+  }
 })();

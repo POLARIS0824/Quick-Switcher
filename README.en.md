@@ -27,9 +27,9 @@ Requires Chrome 111 or later.
 | `Delete` / `Backspace` | Close the selected tab and keep the panel open |
 | `Escape` | Close the panel without switching tabs |
 
-Use the browser's built-in `Ctrl+Shift+T` shortcut to reopen a tab closed by mistake. Closing the last remaining card also closes the panel.
+Use the browser's built-in `Ctrl+Shift+T` shortcut to reopen a tab closed by mistake. Closing the last remaining card also closes the panel. Closing the currently active host tab defers physical tab removal until the panel closes so multi-tab cleanup stays uninterrupted.
 
-On regular web pages, the panel appears inside the page. On this extension's own pages, it uses a port bridge. For pages that block injection, such as `chrome://` pages, the Chrome Web Store, and the browser's default new tab page, two modes are available in the extension settings:
+On regular web pages, the panel appears inside the page. On this extension's own pages, it uses a port bridge. With the default settings, a page with a native modal dialog or fullscreen video uses the popup panel. For pages that block injection, such as `chrome://` pages, the Chrome Web Store, and the browser's default new tab page, two modes are available in the extension settings:
 
 - **Popup panel** (default): keep the original tab selected and open the panel in a small popup window. Press `Escape` to cancel and return to the original page.
 - **Use a nearby tab**: switch to a recently used tab that can host the panel, matching Lumno's behavior.
@@ -39,8 +39,8 @@ If the popup is unavailable, QuickSwitcher falls back to a nearby tab. If no rec
 ## Notes and settings
 
 - Keyboard shortcuts are read at runtime through `chrome.commands.getAll`, so changes made on the browser's shortcuts page are picked up automatically. If Lumno is also installed, assigning `Alt+Q` to both extensions causes a conflict; change one of the shortcuts.
-- Favicons are resolved through `tab.favIconUrl`, the extension's `_favicon` service, then gstatic. If an icon fails to load during rendering, QuickSwitcher retries once through `_favicon` using the page URL, then falls back to `assets/placeholder.svg`. Replace that file to customize the placeholder.
-- Click the extension icon to configure the enable switch, restricted-page mode (popup panel or nearby tab), card count (5 / 7 / 10, with centered wrapping above 5), theme (follow the page / light / dark), accent color (5 presets for selection highlighting), thumbnail cache size (12–36), and retention time (2–12 hours). Preferences use `chrome.storage.sync`; MRU and thumbnail state use `chrome.storage.session` and survive service worker suspension.
+- QuickSwitcher uses inline favicons or the extension's local `_favicon` cache. Incognito tabs use only inline icons or a placeholder. Replace `assets/placeholder.svg` to customize the placeholder.
+- Click the extension icon to configure the enable switch, restricted-page mode (popup panel or nearby tab), card count (5 / 7 / 10, with centered wrapping above 5), theme (follow the page / light / dark), accent color (5 presets for selection highlighting), thumbnail cache size (12–36), and retention time (2–12 hours). Preferences use `chrome.storage.sync`; MRU stack and per-tab thumbnails are stored separately in `chrome.storage.session` with automatic LRU eviction under quota pressure (incognito tabs are isolated in memory only) and survive service worker suspension.
 - Card close buttons (❌) can be enabled in settings. When enabled, they appear on hover and close the corresponding tab when clicked.
 - Runtime logs can be copied or cleared in settings. Up to 100 entries are kept in `chrome.storage.local`. Logs contain only hostnames, necessary IDs, and status information, without full URLs or page titles. Older entries are also sanitized when read.
 
@@ -51,7 +51,7 @@ node --check background/main.js   # Check this file's syntax; check other JS fil
 node --test                       # Unit tests using the built-in node:test runner
 ```
 
-Directory layout: `background/` (command orchestration, MRU tracker, capture pipeline), `content/` (keyup observer and panel), `pages/` (settings, popup panel host, port bridge), `assets/` (icons and placeholder), and `test/` (unit tests).
+Directory layout: `shared/` (shared settings schema and shortcut parser), `background/` (command orchestration, session coordinator, split state storage, MRU tracker, capture pipeline), `content/` (keyup observer, capture guard, and panel), `pages/` (settings, popup panel host, port bridge, onboarding), `assets/` (icons and placeholder), and `test/` (unit tests).
 
 ## License
 

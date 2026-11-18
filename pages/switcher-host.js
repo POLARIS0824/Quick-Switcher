@@ -3,31 +3,31 @@
 
   const TAB_SWITCHER_HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
   const PANEL_OPEN_GRACE_MS = 3000;
-  // A quick shortcut flick can release the modifier before this popup window
-  // exists, and restricted pages cannot host the key observer that would
-  // replay that release to us. Any trusted modifier keyup this page observes
-  // is buffered and, once the panel is open, committed right away — even if
-  // it arrived before the panel's own key handler was attached.
-  // We do not force-commit on lack of keydown because modifier keys (like Alt)
-  // do not auto-repeat on Windows, and doing so would prematurely commit the
-  // switch while the user is still holding the shortcut to preview tabs.
   const BLUR_CLOSE_DELAY_MS = 120;
   const POLL_INTERVAL_MS = 100;
-  // Chrome command shortcuts always require Ctrl or Alt (Meta on macOS), so
-  // the commit modifier is always one of these.
-  const COMMIT_MODIFIER_KEYS = { Alt: true, Control: true, Meta: true };
+  const COMMIT_MODIFIER_KEYS = { Alt: true, Control: true, Meta: true, Shift: true };
 
   const loadedAt = Date.now();
   let focusedAt = Date.now();
   let sawTrustedKeyEvent = false;
   let sawTrustedKeydown = false;
   let sawPanelOpen = false;
-  let pendingModifierRelease = false;
+  let lastPanelHost = null;
+  let lastPanelClosedAt = 0;
+  let blurCloseTimer = null;
+  const pendingReleasedModifiers = new Map();
   let didCloseWindow = false;
   let didAttemptLostReleaseCommit = false;
 
-  // Transition-only lines: the handful a flick produces are enough to audit
-  // the commit decision in the popup window's DevTools console.
+  function clearBlurCloseTimer() {
+    if (blurCloseTimer !== null) {
+      if (typeof window.clearTimeout === 'function') {
+        window.clearTimeout(blurCloseTimer);
+      }
+      blurCloseTimer = null;
+    }
+  }
+
   function logHostState(reason) {
     try {
       console.info('QuickSwitcher host:', reason, {
@@ -35,7 +35,7 @@
         sawTrustedKeyEvent,
         sawTrustedKeydown,
         sawPanelOpen,
-        pendingModifierRelease,
+        pendingModifierRelease: pendingReleasedModifiers.size > 0,
         hasFocus: document.hasFocus()
       });
     } catch (error) {
@@ -60,21 +60,72 @@
     return document.getElementById(TAB_SWITCHER_HOST_ID);
   }
 
-  // One-shot commit through the panel's own shortcut-release path; the
-  // panel's didRequestSwitch guard makes repeated calls harmless when the
-  // observer replay or the panel's own keyup handler already committed.
+  function getExpectedCommitModifierKey(panelHost) {
+    const dataset = panelHost && panelHost.dataset ? panelHost.dataset : null;
+    const configured = dataset && typeof dataset.commitModifierKey === 'string'
+      ? dataset.commitModifierKey.trim()
+      : '';
+    return configured || '';
+  }
+
+  function getExpectedCommitModifierFlag(panelHost) {
+    const dataset = panelHost && panelHost.dataset ? panelHost.dataset : null;
+    const configured = dataset && typeof dataset.commitModifierFlag === 'string'
+      ? dataset.commitModifierFlag.trim()
+      : '';
+    return configured || '';
+  }
+
+  function hasMatchingBufferedRelease(panelHost) {
+    if (pendingReleasedModifiers.size === 0) {
+      return false;
+    }
+    const expectedKey = getExpectedCommitModifierKey(panelHost);
+    if (!expectedKey) {
+      // Fallback when host dataset is absent (e.g. standalone unit tests):
+      // accept standard primary command modifiers.
+      return pendingReleasedModifiers.has('Alt') ||
+        pendingReleasedModifiers.has('Control') ||
+        pendingReleasedModifiers.has('Meta');
+    }
+    return pendingReleasedModifiers.has(expectedKey);
+  }
+
   function commitOpenPanel(reason) {
     if (didAttemptLostReleaseCommit) {
       return;
     }
     const panelHost = getPanelHost();
     if (!panelHost ||
+        (panelHost.dataset && panelHost.dataset.closing === 'true') ||
         typeof panelHost._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
       return;
     }
     didAttemptLostReleaseCommit = true;
+    pendingReleasedModifiers.clear();
     logHostState(reason);
     panelHost._quickswitchTabSwitcherCommitFromShortcutRelease();
+  }
+
+  function syncPanelLifecycle(panelHost) {
+    if (panelHost && panelHost !== lastPanelHost) {
+      if (lastPanelHost !== null) {
+        didAttemptLostReleaseCommit = false;
+        const now = Date.now();
+        pendingReleasedModifiers.forEach((releasedAt, key) => {
+          if (releasedAt <= lastPanelClosedAt || (now - releasedAt) > PANEL_OPEN_GRACE_MS) {
+            pendingReleasedModifiers.delete(key);
+          }
+        });
+      }
+      lastPanelHost = panelHost;
+      lastPanelClosedAt = 0;
+      clearBlurCloseTimer();
+      if (!sawPanelOpen) {
+        sawPanelOpen = true;
+        logHostState('panel open');
+      }
+    }
   }
 
   window.addEventListener('keydown', (event) => {
@@ -84,8 +135,12 @@
         logHostState('first trusted key event');
       }
       sawTrustedKeydown = true;
+      if (COMMIT_MODIFIER_KEYS[event.key] === true) {
+        pendingReleasedModifiers.delete(event.key);
+      }
     }
   }, true);
+
   window.addEventListener('keyup', (event) => {
     if (event && event.isTrusted === true) {
       if (!sawTrustedKeyEvent) {
@@ -93,19 +148,60 @@
         logHostState('first trusted key event');
       }
       if (COMMIT_MODIFIER_KEYS[event.key] === true) {
-        pendingModifierRelease = true;
+        const releasedAt = Date.now();
+        pendingReleasedModifiers.set(event.key, releasedAt);
         logHostState('modifier release observed');
+        const panelHost = getPanelHost();
+        if (panelHost) {
+          if (panelHost.dataset && panelHost.dataset.closing === 'true') {
+            if (lastPanelClosedAt === 0) {
+              lastPanelClosedAt = releasedAt;
+            }
+          } else {
+            syncPanelLifecycle(panelHost);
+            if (hasMatchingBufferedRelease(panelHost)) {
+              commitOpenPanel('keyup commit');
+            }
+          }
+        }
       }
     }
   }, true);
+
+  // When a quick flick on a restricted page (e.g. chrome://newtab) released the
+  // modifier before the OS finished creating/focusing this popup window, no
+  // keyup reaches the page. Any trusted pointer activity inside the focused
+  // popup exposes live OS hardware modifier state without relying on a blind timer.
+  function handleTrustedPointerModifierProbe(event) {
+    if (!event || event.isTrusted !== true || didCloseWindow || didAttemptLostReleaseCommit) {
+      return;
+    }
+    const panelHost = getPanelHost();
+    if (!panelHost || (panelHost.dataset && panelHost.dataset.closing === 'true')) {
+      return;
+    }
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      return;
+    }
+    const flag = getExpectedCommitModifierFlag(panelHost);
+    if (flag && event[flag] === false) {
+      commitOpenPanel('pointer-modifier-up commit');
+    }
+  }
+
+  window.addEventListener('pointermove', handleTrustedPointerModifierProbe, true);
+  window.addEventListener('mousemove', handleTrustedPointerModifierProbe, true);
+
   window.addEventListener('focus', () => {
     focusedAt = Date.now();
+    clearBlurCloseTimer();
     logHostState('focus');
   });
-  // Committing moves focus back to the browser window; clicking away or
-  // alt-tabbing cancels. Either way the popup window retires itself.
+
   window.addEventListener('blur', () => {
-    window.setTimeout(() => {
+    clearBlurCloseTimer();
+    blurCloseTimer = window.setTimeout(() => {
+      blurCloseTimer = null;
       if (!document.hasFocus()) {
         closePopupWindow();
       }
@@ -118,29 +214,31 @@
     }
     const panelHost = getPanelHost();
     if (panelHost) {
-      if (!sawPanelOpen) {
-        sawPanelOpen = true;
-        logHostState('panel open');
+      if (panelHost.dataset && panelHost.dataset.closing === 'true') {
+        if (lastPanelClosedAt === 0) {
+          lastPanelClosedAt = Date.now();
+        }
+        return;
       }
-    } else if (sawPanelOpen) {
-      // The in-page panel closed itself (Escape, commit, or visibility
-      // retirement); the popup window must not outlive it.
-      closePopupWindow();
-      return;
-    } else if (Date.now() - loadedAt > PANEL_OPEN_GRACE_MS) {
-      // The open command never arrived (port failure or a lost race); do not
-      // keep an empty popup on screen.
-      closePopupWindow();
-      return;
+      syncPanelLifecycle(panelHost);
+    } else {
+      if (lastPanelHost && lastPanelClosedAt === 0) {
+        lastPanelClosedAt = Date.now();
+      }
+      if (sawPanelOpen) {
+        closePopupWindow();
+        return;
+      }
+      if (Date.now() - loadedAt > PANEL_OPEN_GRACE_MS) {
+        closePopupWindow();
+        return;
+      }
     }
     if (!panelHost || didAttemptLostReleaseCommit) {
       return;
     }
-    if (pendingModifierRelease) {
-      // The release was observed (possibly before the panel was ready to see
-      // it): commit promptly instead of waiting for the grace period.
+    if (hasMatchingBufferedRelease(panelHost)) {
       commitOpenPanel('buffered-release commit');
-      return;
     }
   }, POLL_INTERVAL_MS);
 })();

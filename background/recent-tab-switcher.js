@@ -1,10 +1,18 @@
 (function(root, factory) {
-  const api = factory();
+  let sharedShortcut = root && root.QuickSwitchShortcut ? root.QuickSwitchShortcut : null;
+  if (!sharedShortcut && typeof require === 'function') {
+    try {
+      sharedShortcut = require('../shared/shortcut.js');
+    } catch (error) {
+      sharedShortcut = null;
+    }
+  }
+  const api = factory(sharedShortcut);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
   root.LumnoRecentTabSwitcher = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function() {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function(sharedShortcut) {
   const DEFAULT_LIMIT = 5;
   const STACK_BUFFER_MULTIPLIER = 4;
   const DEFAULT_THUMBNAIL_LIMIT = 10;
@@ -43,85 +51,33 @@
     }
   }
 
-  function getShortcutCommitModifierEventKey(shortcut) {
-    const shortcutText = String(shortcut || '').trim();
-    const symbolModifiers = Array.from(shortcutText).map((token) => {
-      if (token === '⌥') {
-        return 'Alt';
-      }
-      if (token === '⌃') {
-        return 'Control';
-      }
-      if (token === '⌘') {
-        return 'Meta';
-      }
-      if (token === '⇧') {
-        return 'Shift';
-      }
+  const getShortcutCommitModifierEventKey = sharedShortcut && typeof sharedShortcut.getShortcutCommitModifierEventKey === 'function'
+    ? sharedShortcut.getShortcutCommitModifierEventKey
+    : function fallbackCommitModifier(shortcut) {
+      const text = String(shortcut || '').trim();
+      const parts = text.split('+').map((p) => p.trim().toLowerCase()).filter(Boolean);
+      const mods = parts.slice(0, -1);
+      if (mods.includes('alt') || mods.includes('option')) return 'Alt';
+      if (mods.includes('ctrl') || mods.includes('control') || mods.includes('macctrl')) return 'Control';
+      if (mods.includes('command') || mods.includes('cmd') || mods.includes('meta')) return 'Meta';
+      if (mods.includes('shift')) return 'Shift';
       return '';
-    }).filter(Boolean);
-    if (symbolModifiers.length) {
-      return symbolModifiers.find((key) => key !== 'Shift') || symbolModifiers[0] || '';
-    }
-    const parts = shortcutText
-      .split('+')
-      .map((part) => String(part || '').trim().toLowerCase())
-      .filter(Boolean);
-    const modifiers = parts.slice(0, -1).map((token) => {
-      if (token === 'alt' || token === 'option') {
-        return 'Alt';
-      }
-      if (token === 'ctrl' || token === 'control' || token === 'macctrl') {
-        return 'Control';
-      }
-      if (token === 'command' || token === 'cmd' || token === 'meta' || token === 'super') {
-        return 'Meta';
-      }
-      if (token === 'shift') {
-        return 'Shift';
-      }
-      return '';
-    }).filter(Boolean);
-    return modifiers.find((key) => key !== 'Shift') || modifiers[0] || '';
-  }
-
-  function getShortcutTriggerEventKey(shortcut) {
-    const shortcutText = String(shortcut || '').trim();
-    const parts = shortcutText
-      .split('+')
-      .map((part) => String(part || '').trim())
-      .filter(Boolean);
-    const symbolTrigger = /[⌥⌃⌘⇧]/.test(shortcutText)
-      ? shortcutText.replace(/[⌥⌃⌘⇧]/g, '').replace(/^\++/, '').trim()
-      : '';
-    const rawToken = symbolTrigger || String(parts[parts.length - 1] || '');
-    const token = rawToken.toLowerCase();
-    const aliases = {
-      comma: ',',
-      period: '.',
-      slash: '/',
-      backslash: '\\',
-      return: 'Enter',
-      esc: 'Escape',
-      space: ' ',
-      spacebar: ' '
     };
-    if (aliases[token]) {
-      return aliases[token];
-    }
-    if (/^f\d{1,2}$/.test(token)) {
-      return token.toUpperCase();
-    }
-    return token.length === 1 ? token : rawToken;
-  }
 
-  function getShortcutReleaseEventKeys(shortcut) {
-    const modifierKey = getShortcutCommitModifierEventKey(shortcut);
-    if (!modifierKey) {
-      return [];
-    }
-    return [modifierKey];
-  }
+  const getShortcutTriggerEventKey = sharedShortcut && typeof sharedShortcut.getShortcutTriggerEventKey === 'function'
+    ? sharedShortcut.getShortcutTriggerEventKey
+    : function fallbackTriggerKey(shortcut) {
+      const parts = String(shortcut || '').trim().split('+').map((p) => p.trim()).filter(Boolean);
+      const token = (parts[parts.length - 1] || '').toLowerCase();
+      return token.length === 1 ? token : (parts[parts.length - 1] || '');
+    };
+
+  const getShortcutReleaseEventKeys = sharedShortcut && typeof sharedShortcut.getShortcutReleaseEventKeys === 'function'
+    ? sharedShortcut.getShortcutReleaseEventKeys
+    : function fallbackReleaseKeys(shortcut) {
+      const key = getShortcutCommitModifierEventKey(shortcut);
+      return key ? [key] : [];
+    };
 
   function sanitizeText(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();
@@ -189,8 +145,8 @@
 
   function createRecentTabTracker(options) {
     const settings = options && typeof options === 'object' ? options : {};
-    const limit = toPositiveInteger(settings.limit, DEFAULT_LIMIT);
-    const stackLimit = Math.max(limit, limit * STACK_BUFFER_MULTIPLIER);
+    let limit = toPositiveInteger(settings.limit, DEFAULT_LIMIT);
+    let stackLimit = Math.max(limit, limit * STACK_BUFFER_MULTIPLIER);
     let thumbnailLimit = toPositiveInteger(settings.thumbnailLimit, DEFAULT_THUMBNAIL_LIMIT);
     let thumbnailTtlMs = Math.max(0, Number(settings.thumbnailTtlMs) || DEFAULT_THUMBNAIL_TTL_MS);
     const shouldIncludeTab = typeof settings.shouldIncludeTab === 'function'
@@ -525,15 +481,23 @@
 
     function reconfigure(optionsArg) {
       const opts = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
+      const nextCardLimit = toPositiveInteger(opts.limit, limit);
+      const nextStackLimit = Math.max(nextCardLimit, nextCardLimit * STACK_BUFFER_MULTIPLIER);
       const nextLimit = toPositiveInteger(opts.thumbnailLimit, thumbnailLimit);
       const nextTtlMs = Math.max(0, Number(opts.thumbnailTtlMs) || thumbnailTtlMs);
-      const changed = nextLimit !== thumbnailLimit || nextTtlMs !== thumbnailTtlMs;
+      const stackChanged = nextCardLimit !== limit || nextStackLimit !== stackLimit;
+      const thumbChanged = nextLimit !== thumbnailLimit || nextTtlMs !== thumbnailTtlMs;
+      limit = nextCardLimit;
+      stackLimit = nextStackLimit;
       thumbnailLimit = nextLimit;
       thumbnailTtlMs = nextTtlMs;
-      if (changed) {
+      if (stackChanged) {
+        trimStack();
+      }
+      if (thumbChanged) {
         pruneThumbnails(Date.now());
       }
-      return changed;
+      return stackChanged || thumbChanged;
     }
 
     function hydrateState(state, optionsArg) {
