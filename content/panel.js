@@ -942,6 +942,26 @@
     return false;
   }
 
+  function isPdfViewerDocument() {
+    try {
+      const contentType = String(document.contentType || '').trim().toLowerCase();
+      if (contentType === 'application/pdf') {
+        return true;
+      }
+    } catch (error) {
+      // Ignore restricted document access.
+    }
+    try {
+      if (typeof document.querySelector === 'function' &&
+          document.querySelector('embed[type="application/pdf"], object[type="application/pdf"]')) {
+        return true;
+      }
+    } catch (error) {
+      // Ignore selector failures in synthetic documents.
+    }
+    return false;
+  }
+
   function buildStyles() {
     return `
       :host {
@@ -1767,6 +1787,9 @@
       } catch (error) {
         // Ignore focus attempts blocked by browser security
       }
+    }
+    if (isPdfViewerDocument()) {
+      return { ok: false, reason: 'page-mime-handler' };
     }
     if (document.fullscreenElement) {
       return { ok: false, reason: 'page-fullscreen' };

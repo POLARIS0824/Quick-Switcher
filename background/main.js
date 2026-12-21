@@ -43,6 +43,7 @@ const SWITCHER_POPUP_HOST_URL = 'pages/switcher-host.html';
 const SWITCHER_POPUP_WIDTH = 1096;
 const SWITCHER_POPUP_HEIGHT = 216;
 const SWITCHER_POPUP_TWO_ROW_HEIGHT = 388;
+const SWITCHER_POPUP_READY_TIMEOUT_MS = 1000;
 
 const KEY_OBSERVER_FILES = ['shared/shortcut.js', 'content/key-observer.js'];
 const PANEL_FILES = ['shared/shortcut.js', 'content/capture-guard.js', 'content/panel.js'];
@@ -76,6 +77,8 @@ const tabSwitcherHostTabIdByWindowId = sessionCoordinator.hostTabIdByWindowId;
 const tabSwitcherExtensionPagePortsByTabId = new Map();
 const extensionPagePortWaitersByTabId = new Map();
 const switcherPopupHostTabIds = new Set();
+const switcherPopupEarlyReadyTabIds = new Set();
+const switcherPopupReadyWaitersByTabId = new Map();
 const closingSwitcherPopupTabIds = new Set();
 const closingSwitcherPopupWindowIds = new Set();
 const internalSwitcherHostActivationTabIds = new Set();
@@ -85,8 +88,9 @@ const tabCaptureGenerationByTabId = new Map();
 const windowCaptureGenerationByWindowId = new Map();
 let activeSwitcherPopupWindowId = null;
 let activeSwitcherPopupTab = null;
+let activeSwitcherPopupOriginWindowId = null;
 let lastSwitcherPopupOriginWindowId = null;
-let preparingSwitcherPopupWindowPromise = null;
+const preparingSwitcherPopupWindowPromisesByWindowId = new Map();
 let tabSwitcherExtensionPageRequestSeq = 0;
 
 function getResolvedTabUrl(tab) {
@@ -150,6 +154,22 @@ function isSwitcherPopupHostTab(tab) {
     return true;
   }
   return isSwitcherPopupHostUrl(getResolvedTabUrl(tab));
+}
+
+function isLikelyPdfUrl(url) {
+  if (!url) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    const protocol = String(parsed.protocol || '').toLowerCase();
+    if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'file:') {
+      return false;
+    }
+    return String(parsed.pathname || '').toLowerCase().endsWith('.pdf');
+  } catch (error) {
+    return false;
+  }
 }
 
 function canOpenOverlayOnUrl(url) {
@@ -249,7 +269,30 @@ function canHostSwitcherSurface(tab) {
   if (isOwnExtensionPageUrl(url)) {
     return true;
   }
+  if (isLikelyPdfUrl(url)) {
+    return false;
+  }
   if (tab.status === 'loading') {
+    return false;
+  }
+  return canOpenOverlayOnUrl(url);
+}
+
+function canActiveTabRelayShortcutRelease(tab) {
+  if (!tab || typeof tab !== 'object') {
+    return false;
+  }
+  if (isSwitcherPopupHostTab(tab)) {
+    return true;
+  }
+  const url = getResolvedTabUrl(tab);
+  if (!url) {
+    return false;
+  }
+  if (isOwnExtensionPageUrl(url)) {
+    return true;
+  }
+  if (isBrowserInternalUrl(url) || isLikelyPdfUrl(url)) {
     return false;
   }
   return canOpenOverlayOnUrl(url);
@@ -596,6 +639,7 @@ function registerTabSwitcherExtensionPagePort(port, message) {
   }
   tabSwitcherExtensionPagePortsByTabId.set(tabId, record);
   notifyExtensionPagePortWaiters(tabId, record);
+  resolveSwitcherPopupReadyWaiters(tabId);
   return record;
 }
 
@@ -1482,20 +1526,28 @@ function handleTabSwitcherShortcutModifierReleased(senderTab, releasedKey, callb
       finish(false);
       return;
     }
+    const markOpeningPendingCommit = () => {
+      const opening = sessionCoordinator.findActiveOpeningForWindowOrPopup(
+        senderTab.windowId,
+        isSwitcherPopupHostTab(senderTab),
+        Boolean(senderTab.incognito)
+      );
+      if (opening) {
+        opening.pendingCommitOnReady = true;
+      }
+      return Boolean(opening);
+    };
+    // Mark the in-flight opening before attempting commit so a host that is
+    // still mounting (or a popup window that is still focusing) cannot lose
+    // the release to a commit/opening-finalize race.
+    markOpeningPendingCommit();
     commitOpenTabSwitcherInWindow(senderTab.windowId, 'keyup')
       .then((didCommit) => {
         if (didCommit === true) {
           finish(true);
           return;
         }
-        const opening = sessionCoordinator.findActiveOpeningForWindowOrPopup(
-          senderTab.windowId,
-          isSwitcherPopupHostTab(senderTab),
-          Boolean(senderTab.incognito)
-        );
-        if (opening) {
-          opening.pendingCommitOnReady = true;
-        }
+        markOpeningPendingCommit();
         finish(false);
       })
       .catch(() => finish(false));
@@ -1662,6 +1714,7 @@ function closeSwitcherPopupWindow(senderTab) {
       (activeSwitcherPopupTab && activeSwitcherPopupTab.id === senderTab.id)) {
     activeSwitcherPopupWindowId = null;
     activeSwitcherPopupTab = null;
+    activeSwitcherPopupOriginWindowId = null;
   }
   switcherPopupHostTabIds.delete(senderTab.id);
   closingSwitcherPopupTabIds.add(senderTab.id);
@@ -1677,13 +1730,103 @@ function closeSwitcherPopupWindow(senderTab) {
   });
 }
 
-async function prepareSwitcherPopupTab(activeTab, tabList, tabCount) {
+function focusSwitcherPopupWindow(popupTab) {
+  return new Promise((resolve) => {
+    if (!popupTab || typeof popupTab.windowId !== 'number' ||
+        !chrome || !chrome.windows || typeof chrome.windows.update !== 'function') {
+      resolve(false);
+      return;
+    }
+    try {
+      chrome.windows.update(popupTab.windowId, { focused: true }, (popupWindow) => {
+        resolve(!(chrome.runtime && chrome.runtime.lastError) && popupWindow?.focused !== false);
+      });
+    } catch (error) {
+      resolve(false);
+    }
+  });
+}
+
+function resolveSwitcherPopupReadyWaiters(tabId) {
+  const waiters = switcherPopupReadyWaitersByTabId.get(tabId);
+  if (!waiters || !waiters.length) {
+    return;
+  }
+  switcherPopupReadyWaitersByTabId.delete(tabId);
+  waiters.forEach((waiter) => {
+    if (waiter.timer) {
+      clearTimeout(waiter.timer);
+    }
+    waiter.resolve(true);
+  });
+}
+
+function notifySwitcherPopupReady(tabId) {
+  if (typeof tabId !== 'number') {
+    return;
+  }
+  switcherPopupEarlyReadyTabIds.add(tabId);
+  resolveSwitcherPopupReadyWaiters(tabId);
+}
+
+function cancelSwitcherPopupReadyWaiters(tabId) {
+  const waiters = switcherPopupReadyWaitersByTabId.get(tabId);
+  if (!waiters || !waiters.length) {
+    return;
+  }
+  switcherPopupReadyWaitersByTabId.delete(tabId);
+  waiters.forEach((waiter) => {
+    if (waiter.timer) {
+      clearTimeout(waiter.timer);
+    }
+    waiter.resolve(false);
+  });
+}
+
+function waitForSwitcherPopupReady(tabId, timeoutMs) {
+  if (typeof tabId !== 'number') {
+    return Promise.resolve(false);
+  }
+  if (switcherPopupEarlyReadyTabIds.has(tabId) ||
+      tabSwitcherExtensionPagePortsByTabId.has(tabId)) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const list = switcherPopupReadyWaitersByTabId.get(tabId);
+      if (list) {
+        const idx = list.indexOf(waiter);
+        if (idx !== -1) {
+          list.splice(idx, 1);
+        }
+        if (!list.length) {
+          switcherPopupReadyWaitersByTabId.delete(tabId);
+        }
+      }
+      resolve(false);
+    }, timeoutMs);
+    const list = switcherPopupReadyWaitersByTabId.get(tabId) || [];
+    list.push(waiter);
+    switcherPopupReadyWaitersByTabId.set(tabId, list);
+  });
+}
+
+async function prepareSwitcherPopupTab(activeTab, tabList, tabCount, optionsArg) {
+  const options = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
+  const focusImmediately = options.focusImmediately !== false;
+  const originWindowId = activeTab && typeof activeTab.windowId === 'number'
+    ? activeTab.windowId
+    : null;
   const isReusable = (tab) => tab &&
     typeof tab.id === 'number' &&
     typeof tab.windowId === 'number' &&
     tab.incognito !== true &&
     !isClosingPopupHostTab(tab) &&
-    isSwitcherPopupHostTab(tab);
+    isSwitcherPopupHostTab(tab) &&
+    (originWindowId === null ||
+      activeSwitcherPopupOriginWindowId === null ||
+      activeSwitcherPopupOriginWindowId === originWindowId);
   const existingPopupTab =
     (isReusable(activeSwitcherPopupTab) ? activeSwitcherPopupTab : null) ||
     (Array.isArray(tabList) ? tabList.find(isReusable) : null) ||
@@ -1696,6 +1839,7 @@ async function prepareSwitcherPopupTab(activeTab, tabList, tabCount) {
       if (focused) {
         activeSwitcherPopupTab = existingPopupTab;
         activeSwitcherPopupWindowId = existingPopupTab.windowId;
+        activeSwitcherPopupOriginWindowId = originWindowId;
         switcherPopupHostTabIds.add(existingPopupTab.id);
         return existingPopupTab;
       }
@@ -1707,7 +1851,7 @@ async function prepareSwitcherPopupTab(activeTab, tabList, tabCount) {
     chrome.windows.create({
       ...(bounds || computeSwitcherPopupBounds(null, tabCount)),
       type: 'popup',
-      focused: true,
+      focused: focusImmediately,
       url: SWITCHER_POPUP_HOST_URL
     }, (createdWindow) => {
       if (chrome.runtime && chrome.runtime.lastError) {
@@ -1729,15 +1873,27 @@ async function prepareSwitcherPopupTab(activeTab, tabList, tabCount) {
       }
       activeSwitcherPopupWindowId = createdWindow.id;
       activeSwitcherPopupTab = popupTab;
+      activeSwitcherPopupOriginWindowId = originWindowId;
       closingSwitcherPopupTabIds.delete(popupTab.id);
       closingSwitcherPopupWindowIds.delete(createdWindow.id);
       switcherPopupHostTabIds.add(popupTab.id);
-      resolve(popupTab);
+      if (focusImmediately) {
+        resolve(popupTab);
+        return;
+      }
+      // Keep keyboard focus on the original tab while the popup page loads.
+      // That lets its key-observer relay an early Alt release, and once the
+      // popup's early key listener is attached we focus the window before any
+      // keyup can fall into the gap between focus and listener registration.
+      waitForSwitcherPopupReady(popupTab.id, SWITCHER_POPUP_READY_TIMEOUT_MS)
+        .then(() => focusSwitcherPopupWindow(popupTab))
+        .then(() => resolve(popupTab), () => resolve(popupTab));
     });
   });
 }
 
-function openSwitcherInPopupWindow(activeTab, tabList, items, context) {
+function openSwitcherInPopupWindow(activeTab, tabList, items, context, optionsArg) {
+  const options = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
   const onUnavailable = () => {
     if (context && typeof context.onUnavailable === 'function') {
       context.onUnavailable();
@@ -1758,12 +1914,21 @@ function openSwitcherInPopupWindow(activeTab, tabList, items, context) {
     ? Math.max(1, Math.min(10, items.filter((item) => item && typeof item.id === 'number').length))
     : 1;
 
-  if (!preparingSwitcherPopupWindowPromise) {
-    preparingSwitcherPopupWindowPromise = prepareSwitcherPopupTab(activeTab, tabList, tabCount)
+  const originKey = activeTab && typeof activeTab.windowId === 'number'
+    ? activeTab.windowId
+    : 'global';
+  let preparing = preparingSwitcherPopupWindowPromisesByWindowId.get(originKey);
+  if (!preparing) {
+    preparing = prepareSwitcherPopupTab(activeTab, tabList, tabCount, options)
       .catch(() => null)
-      .finally(() => { preparingSwitcherPopupWindowPromise = null; });
+      .finally(() => {
+        if (preparingSwitcherPopupWindowPromisesByWindowId.get(originKey) === preparing) {
+          preparingSwitcherPopupWindowPromisesByWindowId.delete(originKey);
+        }
+      });
+    preparingSwitcherPopupWindowPromisesByWindowId.set(originKey, preparing);
   }
-  preparingSwitcherPopupWindowPromise.then((popupTab) => {
+  preparing.then((popupTab) => {
     if (popupTab) {
       context.onHostReady(popupTab);
     } else {
@@ -2066,6 +2231,27 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
       }
       const tabList = tabQuery.tabs;
       const activeTab = tabList.find((item) => item && item.id === tab.id) || tab;
+      const canActiveTabRelayByUrl = canActiveTabRelayShortcutRelease(activeTab);
+      const canActiveTabRelayRelease = canActiveTabRelayByUrl && (
+        activeTab.status === 'loading' ||
+        results[3] === true ||
+        isOwnExtensionPageUrl(getResolvedTabUrl(activeTab))
+      );
+      const shouldFocusPopupImmediately = (reason) => {
+        if (!canActiveTabRelayByUrl ||
+            reason === 'page-not-focused' ||
+            reason === 'page-select-popup' ||
+            reason === 'page-mime-handler') {
+          return true;
+        }
+        if (canActiveTabRelayRelease) {
+          return false;
+        }
+        // page-fullscreen and page-top-layer-modal are only reported after the
+        // page's script context ran, so the page is scriptable and its manifest
+        // key-observer can relay a release while the popup loads.
+        return !(reason === 'page-fullscreen' || reason === 'page-top-layer-modal');
+      };
 
       const finalizeOpeningLifecycle = (ok) => {
         if (didSettleOpening) {
@@ -2195,7 +2381,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
         });
       };
 
-      const tryPopupFallback = () => {
+      const tryPopupFallback = (rerouteReason) => {
         if (didTryPopupFallback) {
           openSwitcherOnBorrowedHost();
           return;
@@ -2208,6 +2394,8 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
             injectOnHost(popupTab);
           },
           onUnavailable: openSwitcherOnBorrowedHost
+        }, {
+          focusImmediately: shouldFocusPopupImmediately(rerouteReason)
         });
       };
 
@@ -2230,7 +2418,8 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
         const isSurfaceRerouteReason = reason === 'page-fullscreen' ||
           reason === 'page-select-popup' ||
           reason === 'page-not-focused' ||
-          reason === 'page-top-layer-modal';
+          reason === 'page-top-layer-modal' ||
+          reason === 'page-mime-handler';
         if (isSurfaceRerouteReason) {
           if (specialHostModeCache === SPECIAL_HOST_MODE_BORROW ||
               (activeTab && activeTab.incognito === true) ||
@@ -2245,7 +2434,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
             incognito: Boolean((activeTab && activeTab.incognito) || (openingHostTab && openingHostTab.incognito))
           });
           // Keep opening lock alive while creating and injecting into the popup host!
-          tryPopupFallback();
+          tryPopupFallback(reason);
           return;
         }
         if (openingHostTabId === activeTab.id) {
@@ -2253,7 +2442,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
             openSwitcherOnBorrowedHost();
             return;
           }
-          tryPopupFallback();
+          tryPopupFallback(reason);
           return;
         }
         finalizeOpeningLifecycle(false);
@@ -2270,7 +2459,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
         openSwitcherOnBorrowedHost();
         return;
       }
-      tryPopupFallback();
+      tryPopupFallback('');
     }).catch(() => {
       finishOpeningGuard();
     });
@@ -2308,6 +2497,7 @@ if (chrome && chrome.windows && chrome.windows.onRemoved) {
     if (windowId === activeSwitcherPopupWindowId) {
       activeSwitcherPopupWindowId = null;
       activeSwitcherPopupTab = null;
+      activeSwitcherPopupOriginWindowId = null;
     }
   });
 }
@@ -2317,6 +2507,14 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
     return;
   }
   switch (request.action) {
+    case 'switcherPopupEarlyReady': {
+      const senderTab = sender && sender.tab ? sender.tab : null;
+      if (senderTab && typeof senderTab.id === 'number') {
+        notifySwitcherPopupReady(senderTab.id);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
     case 'getDebugLogs': {
       ensureDebugLogsLoaded().then(ok => {
         sendResponse(ok
@@ -2552,6 +2750,8 @@ if (chrome && chrome.windows && chrome.windows.onFocusChanged) {
 if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     switcherPopupHostTabIds.delete(tabId);
+    switcherPopupEarlyReadyTabIds.delete(tabId);
+    cancelSwitcherPopupReadyWaiters(tabId);
     closingSwitcherPopupTabIds.delete(tabId);
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
