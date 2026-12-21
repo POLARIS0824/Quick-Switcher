@@ -1966,6 +1966,14 @@
       }
     }
 
+    function removeHostNow() {
+      const cleanup = host._quickswitchTabSwitcherCleanup;
+      if (typeof cleanup === 'function') {
+        cleanup();
+      }
+      host.remove();
+    }
+
     function close(closeReason) {
       if (didStartClosing) {
         return;
@@ -1979,17 +1987,26 @@
       }
       notifyBackgroundPanelClosed(closeReason);
       if (!panel || !panel.isConnected) {
-        host.remove();
+        removeHostNow();
         return;
       }
       panel.dataset.closing = 'true';
       panel.dataset.visible = 'false';
-      window.setTimeout(() => {
-        const cleanup = host._quickswitchTabSwitcherCleanup;
-        if (typeof cleanup === 'function') {
-          cleanup();
+      if (closeReason === 'switch' || closeReason === 'visibilitychange') {
+        // The tab is switching away (or already hidden). Detach the overlay
+        // synchronously so Chrome's own tab-hover thumbnail capture cannot
+        // include the fading switcher panel.
+        if (canElevateWithPopover && typeof host.hidePopover === 'function') {
+          try {
+            host.hidePopover();
+          } catch (error) {
+            // Ignore if already hidden or detached.
+          }
         }
         host.remove();
+      }
+      window.setTimeout(() => {
+        removeHostNow();
       }, SWITCHER_EXIT_FADE_MS);
     }
 
