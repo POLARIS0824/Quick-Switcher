@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v1.5.5)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify tag matches manifest version
+        run: |
+          TAG="${RELEASE_TAG#v}"
+          VERSION=$(node -p "require('./manifest.json').version")
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "Tag $RELEASE_TAG does not match manifest version $VERSION" >&2
+            exit 1
+          fi
+
+      - name: Run tests
+        run: node --test test/
+
+      - name: Package extension
+        run: |
+          ZIP="QuickSwitcher-${RELEASE_TAG}.zip"
+          zip -r -9 "$ZIP" manifest.json LICENSE background content pages shared assets \
+            -x '*.DS_Store' '*Thumbs.db'
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP="QuickSwitcher-${RELEASE_TAG}.zip"
+          gh release create "$RELEASE_TAG" "$ZIP" \
+            --title "QuickSwitcher ${RELEASE_TAG}" \
+            --generate-notes
