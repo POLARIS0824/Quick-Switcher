@@ -19,8 +19,9 @@ Requires Chrome 111 or later.
 | Action | Behavior |
 |---|---|
 | `Alt+Q` | Open the panel with the second most recently used tab selected |
-| Hold `Alt` and press `Q`, or press `→` / `↓` / `Tab` | Select the next card, wrapping around |
-| `←` / `↑` / `Shift+Tab` | Select the previous card, wrapping around |
+| Hold `Alt` and press `Q`, or press `→` / `Tab` | Select the next card, wrapping around |
+| `←` / `Shift+Tab` | Select the previous card, wrapping around |
+| `↑` / `↓` | Move up / down a row in multi-row grids (aligning to the closest centered card, stopping at the first/last row) |
 | Release `Alt`, or press `Enter` | Switch to the selected tab |
 | Click a card | Switch directly to that tab; hovering does not change the keyboard selection |
 | Right-click a card | Close its tab and keep the panel open for further cleanup |
@@ -29,7 +30,7 @@ Requires Chrome 111 or later.
 
 Use the browser's built-in `Ctrl+Shift+T` shortcut to reopen a tab closed by mistake. Closing the last remaining card also closes the panel. Closing the currently active host tab defers physical tab removal until the panel closes so multi-tab cleanup stays uninterrupted.
 
-On regular web pages, the panel appears inside the page. On this extension's own pages, it uses a port bridge. With the default settings, a page with a native modal dialog or fullscreen video uses the popup panel. For pages that block injection, such as `chrome://` pages, the Chrome Web Store, and the browser's default new tab page, two modes are available in the extension settings:
+On regular web pages, the panel appears inside the page. On this extension's own pages, it uses a port bridge. With the default settings, a page with a native modal dialog or fullscreen video uses the popup panel. For pages that block injection—such as `chrome://` pages, the Chrome Web Store, the browser's default new tab page, PDFs, and pages still loading—two modes are available in the extension settings:
 
 - **Popup panel** (default): keep the original tab selected and open the panel in a small popup window. Press `Escape` to cancel and return to the original page.
 - **Use a nearby tab**: switch to a recently used tab that can host the panel, matching Lumno's behavior.
