@@ -1202,28 +1202,17 @@ function raceWithTimeout(promise, timeoutMs) {
   });
 }
 
-function prepareShortcutKeyObserver(tab) {
+function injectShortcutKeyObserverFiles(tab) {
   if (!tab || typeof tab.id !== 'number') {
     return Promise.resolve(false);
-  }
-  if (tab.discarded === true || tab.status === 'loading' || !canHostSwitcherSurface(tab)) {
-    return Promise.resolve(false);
-  }
-  if (isTabSwitcherExtensionPageMessageTarget(tab)) {
-    return Promise.resolve(true);
-  }
-  if (keyObserverInjectedTabIds.has(tab.id)) {
-    return Promise.resolve(true);
   }
   if (!chrome || !chrome.scripting || typeof chrome.scripting.executeScript !== 'function') {
     return Promise.resolve(false);
   }
-
   const inFlightPromise = keyObserverInFlightByTabId.get(tab.id);
   if (inFlightPromise) {
-    return raceWithTimeout(inFlightPromise, 50);
+    return inFlightPromise;
   }
-
   const injectionPromise = new Promise((resolveInjection) => {
     try {
       chrome.scripting.executeScript({
@@ -1247,11 +1236,31 @@ function prepareShortcutKeyObserver(tab) {
       resolveInjection(false);
     }
   }).finally(() => {
-    keyObserverInFlightByTabId.delete(tab.id);
+    if (keyObserverInFlightByTabId.get(tab.id) === injectionPromise) {
+      keyObserverInFlightByTabId.delete(tab.id);
+    }
   });
-
   keyObserverInFlightByTabId.set(tab.id, injectionPromise);
-  return raceWithTimeout(injectionPromise, 50);
+  return injectionPromise;
+}
+
+function prepareShortcutKeyObserver(tab) {
+  if (!tab || typeof tab.id !== 'number') {
+    return Promise.resolve(false);
+  }
+  if (tab.discarded === true || tab.status === 'loading' || !canHostSwitcherSurface(tab)) {
+    return Promise.resolve(false);
+  }
+  if (isTabSwitcherExtensionPageMessageTarget(tab)) {
+    return Promise.resolve(true);
+  }
+  if (keyObserverInjectedTabIds.has(tab.id)) {
+    return Promise.resolve(true);
+  }
+  if (!chrome || !chrome.scripting || typeof chrome.scripting.executeScript !== 'function') {
+    return Promise.resolve(false);
+  }
+  return raceWithTimeout(injectShortcutKeyObserverFiles(tab), 50);
 }
 
 function prepareShortcutKeyObserversInOpenTabs() {
@@ -1263,9 +1272,23 @@ function prepareShortcutKeyObserversInOpenTabs() {
       return;
     }
     (Array.isArray(tabs) ? tabs : []).forEach((tab) => {
-      if (tab && tab.discarded !== true) {
-        prepareShortcutKeyObserver(tab);
+      if (!tab || typeof tab.id !== 'number' || tab.discarded === true) {
+        return;
       }
+      if (isTabSwitcherExtensionPageMessageTarget(tab)) {
+        return;
+      }
+      const url = getResolvedTabUrl(tab);
+      if (!url || isBrowserInternalUrl(url) || isLikelyPdfUrl(url) || !canOpenOverlayOnUrl(url)) {
+        return;
+      }
+      if (keyObserverInjectedTabIds.has(tab.id)) {
+        return;
+      }
+      // Inject even into still-loading pages: after an extension reload the
+      // previous context's observer is dead, and the new manifest script only
+      // runs at document_start of future navigations.
+      injectShortcutKeyObserverFiles(tab).catch(() => false);
     });
   });
 }
@@ -2783,7 +2806,9 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     }
     if (typeof changeInfo.url === 'string') {
       clearSwitcherThumbnailPriority(tabId);
-      updateRecentSwitcherTab(tab);
+      if (tab) {
+        updateRecentSwitcherTab(tab);
+      }
     }
     if (tab && tab.active === true && (typeof changeInfo.title === 'string' || typeof changeInfo.favIconUrl === 'string')) {
       updateRecentSwitcherTab(tab);
