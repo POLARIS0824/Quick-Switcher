@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to release (e.g. v1.6.1)'
+        description: 'Existing tag to release (e.g. v1.6.2)'
         required: true
         type: string
 
