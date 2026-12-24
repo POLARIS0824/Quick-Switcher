@@ -43,11 +43,13 @@
 ## 开发
 
 ```bash
-node --check background/main.js   # 检查此文件的语法，其他 js 文件可逐个检查
-node --test                       # 单元测试（node:test，无框架）
+node --check background/main.js             # 检查此文件的语法，其他 js 文件可逐个检查
+node --test test/*.test.js                  # 单元测试（node:test，无框架）
+node scripts/benchmark.js                   # 对比性能基准（默认 886fe13 vs HEAD）
+node scripts/benchmark.js --base <ref1> --head <ref2> [--json] [--browser]
 ```
 
-目录结构：`shared/`（共享配置与快捷键解析核心）、`background/`（命令编排、会话协调器、分键存储、MRU tracker、截图管线）、`content/`（keyup 观察器、截图保护、面板）、`pages/`（设置页、切换器弹窗宿主、port 桥、引导页）、`assets/`（图标与占位图）、`test/`（单元测试）。
+目录结构：`shared/`（共享配置与快捷键解析核心）、`background/`（命令编排、会话协调器、分键存储、MRU tracker、截图管线）、`content/`（keyup 观察器、截图保护、面板）、`pages/`（设置页、切换器弹窗宿主、port 桥、引导页）、`assets/`（图标与占位图）、`scripts/`（对比性能基准脚本）、`test/`（单元测试）。
 
 ## 许可证
 
