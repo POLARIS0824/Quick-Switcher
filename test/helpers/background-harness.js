@@ -101,8 +101,12 @@ function createBackgroundHarness(options = {}) {
   }
   if (options.configure) options.configure(chrome, { setTimeout: setTimeoutMock, calls, tabs, connectExtensionPagePort });
   class ClockDate extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
-  const context = vm.createContext({ chrome, console: { info() {}, warn() {}, error() {} }, URL, crypto,
-    Date: ClockDate, setTimeout: setTimeoutMock, clearTimeout: id => timers.delete(id) });
+  const vmGlobals = { chrome, console: { info() {}, warn() {}, error() {} }, URL, crypto, btoa,
+    Date: ClockDate, setTimeout: setTimeoutMock, clearTimeout: id => timers.delete(id) };
+  if (typeof options.fetch === 'function') {
+    vmGlobals.fetch = options.fetch;
+  }
+  const context = vm.createContext(vmGlobals);
   context.importScripts = (...urls) => urls.forEach(url => {
     const file = url.replace('chrome-extension://test-extension/', '');
     vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file });

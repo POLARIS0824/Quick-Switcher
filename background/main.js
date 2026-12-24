@@ -1095,6 +1095,13 @@ function removeRecentSwitcherTab(tabId) {
   }
 }
 
+const FAVICON_CACHE_MAX_ENTRIES = 128;
+const FAVICON_FETCH_TIMEOUT_MS = 120;
+const FAVICON_MAX_BYTES = 256 * 1024;
+const OWN_EXTENSION_ICON_CACHE_KEY = '__quickswitch_own_extension_icon__';
+const faviconDataUrlCache = new Map();
+const faviconFetchInFlight = new Map();
+
 function getOwnFaviconServiceUrl(pageUrl) {
   const resolved = String(pageUrl || '').trim();
   if (!resolved || !chrome || !chrome.runtime || typeof chrome.runtime.getURL !== 'function') {
@@ -1111,6 +1118,129 @@ function getOwnFaviconServiceUrl(pageUrl) {
   return `${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(resolved)}&size=32`;
 }
 
+function getCachedFaviconDataUrl(cacheKey) {
+  if (!cacheKey || !faviconDataUrlCache.has(cacheKey)) {
+    return '';
+  }
+  const value = faviconDataUrlCache.get(cacheKey);
+  faviconDataUrlCache.delete(cacheKey);
+  faviconDataUrlCache.set(cacheKey, value);
+  return value;
+}
+
+function setCachedFaviconDataUrl(cacheKey, dataUrl) {
+  if (!cacheKey || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    return;
+  }
+  if (faviconDataUrlCache.has(cacheKey)) {
+    faviconDataUrlCache.delete(cacheKey);
+  }
+  while (faviconDataUrlCache.size >= FAVICON_CACHE_MAX_ENTRIES) {
+    const oldestKey = faviconDataUrlCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    faviconDataUrlCache.delete(oldestKey);
+  }
+  faviconDataUrlCache.set(cacheKey, dataUrl);
+}
+
+function arrayBufferToBase64(buffer) {
+  if (!buffer || !buffer.byteLength || typeof btoa !== 'function') {
+    return '';
+  }
+  const bytes = new Uint8Array(buffer);
+  if (!bytes.length || bytes.length > FAVICON_MAX_BYTES) {
+    return '';
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, chunk);
+  }
+  return btoa(binary);
+}
+
+async function fetchFaviconAsDataUrl(url) {
+  if (!url || typeof fetch !== 'function') {
+    return '';
+  }
+  try {
+    const response = await fetch(url);
+    if (!response || !response.ok || typeof response.arrayBuffer !== 'function') {
+      return '';
+    }
+    const rawContentType = response.headers && typeof response.headers.get === 'function'
+      ? String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+      : '';
+    if (rawContentType && !rawContentType.startsWith('image/') && rawContentType !== 'application/octet-stream') {
+      return '';
+    }
+    const buffer = await response.arrayBuffer();
+    const base64 = arrayBufferToBase64(buffer);
+    if (!base64) {
+      return '';
+    }
+    const mimeType = rawContentType.startsWith('image/') ? rawContentType : 'image/png';
+    return `data:${mimeType};base64,${base64}`;
+  } catch (error) {
+    return '';
+  }
+}
+
+function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl) {
+  if (!cacheKey || !fetchUrl) {
+    return Promise.resolve('');
+  }
+  const cached = getCachedFaviconDataUrl(cacheKey);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  if (faviconFetchInFlight.has(cacheKey)) {
+    return faviconFetchInFlight.get(cacheKey);
+  }
+  const pending = fetchFaviconAsDataUrl(fetchUrl)
+    .then((dataUrl) => {
+      if (dataUrl) {
+        setCachedFaviconDataUrl(cacheKey, dataUrl);
+      }
+      return dataUrl;
+    })
+    .catch(() => '')
+    .finally(() => {
+      if (faviconFetchInFlight.get(cacheKey) === pending) {
+        faviconFetchInFlight.delete(cacheKey);
+      }
+    });
+  faviconFetchInFlight.set(cacheKey, pending);
+  return pending;
+}
+
+function getSwitcherFaviconFetchTarget(tab, url) {
+  const resolved = String(url || getResolvedTabUrl(tab) || '').trim();
+  if (!resolved || (tab && tab.incognito === true)) {
+    return null;
+  }
+  if (isOwnExtensionPageUrl(resolved)) {
+    if (chrome && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
+      return {
+        cacheKey: OWN_EXTENSION_ICON_CACHE_KEY,
+        fetchUrl: chrome.runtime.getURL('assets/icon-32.png')
+      };
+    }
+    return null;
+  }
+  const serviceUrl = getOwnFaviconServiceUrl(resolved);
+  if (!serviceUrl) {
+    return null;
+  }
+  return {
+    cacheKey: resolved,
+    fetchUrl: serviceUrl
+  };
+}
+
 function buildSwitcherTabFavicon(tab, url) {
   const resolved = String(url || getResolvedTabUrl(tab) || '').trim();
   const direct = tab && typeof tab.favIconUrl === 'string' ? tab.favIconUrl.trim() : '';
@@ -1120,10 +1250,66 @@ function buildSwitcherTabFavicon(tab, url) {
   if (tab && tab.incognito === true) {
     return '';
   }
-  if (isOwnExtensionPageUrl(resolved) && chrome && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
-    return chrome.runtime.getURL('assets/icon-32.png');
+  const target = getSwitcherFaviconFetchTarget(tab, resolved);
+  if (!target) {
+    return '';
   }
-  return getOwnFaviconServiceUrl(resolved);
+  return getCachedFaviconDataUrl(target.cacheKey);
+}
+
+function resolveSwitcherTabFaviconDataUrl(tab, url) {
+  const existing = buildSwitcherTabFavicon(tab, url);
+  if (existing) {
+    return Promise.resolve(existing);
+  }
+  if (tab && tab.incognito === true) {
+    return Promise.resolve('');
+  }
+  const target = getSwitcherFaviconFetchTarget(tab, url);
+  if (!target || typeof fetch !== 'function') {
+    return Promise.resolve('');
+  }
+  return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl);
+}
+
+async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, options) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length || isIncognito === true || typeof fetch !== 'function') {
+    return list;
+  }
+  const tabsById = new Map();
+  (Array.isArray(tabList) ? tabList : []).forEach((tab) => {
+    if (tab && typeof tab.id === 'number') {
+      tabsById.set(tab.id, tab);
+    }
+  });
+  const timeoutMs = options && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : FAVICON_FETCH_TIMEOUT_MS;
+  const tasks = list.map((item) => {
+    if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
+      return null;
+    }
+    const sourceTab = tabsById.get(item.id) || { id: item.id, url: item.url, incognito: false };
+    if (sourceTab.incognito === true) {
+      return null;
+    }
+    const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
+    if (!target) {
+      return null;
+    }
+    return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl).then((dataUrl) => {
+      if (dataUrl && dataUrl.startsWith('data:image/')) {
+        item.favIconUrl = dataUrl;
+      }
+      return Boolean(dataUrl);
+    });
+  }).filter(Boolean);
+  if (!tasks.length) {
+    return list;
+  }
+  await raceWithTimeout(Promise.all(tasks), timeoutMs);
+  return list;
 }
 
 function normalizeSwitcherTabForPayload(tab, currentTabId) {
@@ -1142,9 +1328,7 @@ function normalizeSwitcherTabForPayload(tab, currentTabId) {
     url,
     title: String(tab.title || '').replace(/\s+/g, ' ').trim() || url,
     favIconUrl: favicon,
-    faviconRetryUrl: tab.incognito !== true && favicon.startsWith('data:image/')
-      ? getOwnFaviconServiceUrl(url)
-      : '',
+    faviconRetryUrl: '',
     accentRgb: null,
     active: Boolean(tab.active),
     pinned: Boolean(tab.pinned),
@@ -2317,7 +2501,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
     const tabQueryReady = (prefetched && prefetched.tabQueryReady) ||
       queryAllTabs();
 
-    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady, activeTabZoomReady]).then((results) => {
+    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady, activeTabZoomReady]).then(async (results) => {
       if (!tabSwitcherEnabledCache) {
         sessionCoordinator.clearHostForWindow(tab.windowId);
         finishOpeningGuard();
@@ -2418,6 +2602,8 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
         finalizeOpeningLifecycle(false);
         return;
       }
+
+      await resolveFaviconsForSwitcherItems(items, tabList, activeTab.incognito);
 
       const selectedIndex = getDefaultSwitcherSelectedIndex(items, activeTab.id);
 

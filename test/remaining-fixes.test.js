@@ -730,11 +730,20 @@ test('[Medium #8, #9, #10, #12 & Low #13, #14] key-observer, storage races, thum
   const altSpace = SHORTCUT.parseTabSwitcherShortcut('Alt+Space');
   assert.equal(SHORTCUT.isTabSwitcherShortcutTriggerEvent(altSpace, { key: ' ', code: 'Space', altKey: true }), true);
 
-  const hFav = createBackgroundHarness();
+  const hFav = createBackgroundHarness({
+    fetch: async () => ({
+      ok: true,
+      headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => Uint8Array.from([137, 80, 78, 71]).buffer
+    })
+  });
   await hFav.flush();
   assert.equal(hFav.run('buildSwitcherTabFavicon')({ id: 70, incognito: true, url: 'https://secret.example/', favIconUrl: 'https://secret.example/icon.png' }), '', 'incognito tab never exposes _favicon or remote favicon');
   assert.equal(hFav.run('buildSwitcherTabFavicon')({ id: 10, incognito: false, url: 'chrome://settings/' }), '', 'chrome:// tab never generates broken _favicon URL');
-  assert.match(hFav.run('buildSwitcherTabFavicon')({ id: 11, incognito: false, url: 'https://public.example/' }), /\/_favicon\//);
+  assert.equal(hFav.run('buildSwitcherTabFavicon')({ id: 11, incognito: false, url: 'https://public.example/' }), '', 'uncached normal tab never exposes raw _favicon URL');
+  const resolvedFav = await hFav.run('resolveSwitcherTabFaviconDataUrl')({ id: 11, incognito: false, url: 'https://public.example/' });
+  assert.match(resolvedFav, /^data:image\/png;base64,/, 'service worker proxies _favicon into data URI');
+  assert.equal(hFav.run('buildSwitcherTabFavicon')({ id: 11, incognito: false, url: 'https://public.example/' }), resolvedFav, 'cached proxied favicon is returned synchronously');
 
   const elements = new Map();
   function getEl(id) {
