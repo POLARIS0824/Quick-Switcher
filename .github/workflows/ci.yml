@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run tests
+        run: node --test test/*.test.js
+
+      - name: Package extension
+        run: |
+          VERSION=$(node -p "require('./manifest.json').version")
+          SHORT_SHA="${GITHUB_SHA::7}"
+          ZIP="QuickSwitcher-v${VERSION}-${SHORT_SHA}.zip"
+          zip -r -9 "$ZIP" manifest.json LICENSE background content pages shared assets \
+            -x '*.DS_Store' '*Thumbs.db'
+          echo "ZIP_PATH=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickSwitcher-extension
+          path: ${{ env.ZIP_PATH }}
+          if-no-files-found: error
