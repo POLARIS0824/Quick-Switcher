@@ -1,0 +1,13 @@
+:root {
+  --focus-ring-inner: #ffffff;
+  --focus-ring-outer: #1d4ed8;
+  --focus-ring-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 0 4px var(--focus-ring-outer);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --focus-ring-inner: #0f172a;
+    --focus-ring-outer: #93c5fd;
+    --focus-ring-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 0 4px var(--focus-ring-outer);
+  }
+}
