@@ -265,6 +265,13 @@ test('showCloseButton: renders close button when true and triggers closeTab on c
 
   const closeBtn = findElementByClass(host.shadowRoot, 'x-tab-switcher-close-btn');
   assert.ok(closeBtn, 'Close button should be rendered on card');
+  assert.equal(closeBtn.tagName, 'BUTTON', 'Close button should be a native <button>');
+  assert.equal(closeBtn.type, 'button', 'Close button should have type="button"');
+
+  const selectBtn = findElementByClass(host.shadowRoot, 'x-tab-switcher-select-btn');
+  assert.ok(selectBtn, 'Select button should be rendered on card');
+  assert.equal(selectBtn.tagName, 'BUTTON', 'Select button should be a native <button>');
+  assert.equal(closeBtn.parentNode, selectBtn.parentNode, 'Select and close buttons should be siblings inside card');
 
   // Trigger trusted click on close button
   closeBtn.dispatchEvent({
@@ -278,6 +285,11 @@ test('showCloseButton: renders close button when true and triggers closeTab on c
   const closeMsg = env.sentMessages.find((m) => m && m.action === 'closeTab');
   assert.ok(closeMsg, 'closeTab action should be sent to chrome.runtime');
   assert.equal(closeMsg.tabId, 101);
+  assert.equal(
+    env.sentMessages.some((m) => m && m.action === 'switchToTab'),
+    false,
+    'Clicking close button must never trigger switchToTab'
+  );
 });
 
 test('showCloseButton: does not render close button when showCloseButton is false', () => {

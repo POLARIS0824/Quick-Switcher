@@ -296,6 +296,9 @@ test('panel closeTabAtIndex: successful removal removes card and updates selecte
   // Click close on tab 102 (the selected tab at index 1)
   const closeBtn102 = cards[1].querySelector('.x-tab-switcher-close-btn');
   assert.ok(closeBtn102);
+  assert.equal(cards[1].tagName, 'DIV', 'Card wrapper should be a non-interactive <div>');
+  assert.equal(closeBtn102.tagName, 'BUTTON', 'Close button should be a native <button>');
+  assert.equal(closeBtn102.parentNode, cards[1], 'Close button should be a direct child of card');
 
   closeBtn102.dispatchEvent({
     type: 'click',
