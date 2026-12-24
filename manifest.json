@@ -54,17 +54,5 @@
   "host_permissions": [
     "<all_urls>"
   ],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "assets/placeholder.svg",
-        "assets/icon-32.png",
-        "_favicon/*"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    }
-  ],
   "minimum_chrome_version": "111"
 }

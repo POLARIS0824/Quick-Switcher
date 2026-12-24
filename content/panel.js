@@ -302,34 +302,17 @@
     + '<circle cx="48" cy="48" r="11" fill="#4285f4"/>'
     + '</svg>';
 
-  function getFaviconPlaceholderUrl(stage) {
-    if (!stage || stage < 1) {
-      if (chromeApi && chromeApi.runtime && typeof chromeApi.runtime.getURL === 'function') {
-        try {
-          return chromeApi.runtime.getURL('assets/placeholder.svg');
-        } catch (error) {
-          // Fall through to the inline placeholder below.
-        }
-      }
-    }
-    return 'data:image/svg+xml,' + encodeURIComponent(INLINE_PLACEHOLDER_ICON_SVG);
+  const INLINE_PLACEHOLDER_ICON_DATA_URL = 'data:image/svg+xml,' + encodeURIComponent(INLINE_PLACEHOLDER_ICON_SVG);
+
+  function getFaviconPlaceholderUrl() {
+    return INLINE_PLACEHOLDER_ICON_DATA_URL;
   }
 
   function applyFaviconImageFallback(img) {
     const stage = Number(img.dataset.faviconFallbackStage || '0');
     if (stage < 1) {
       img.dataset.faviconFallbackStage = '1';
-      const retryUrl = img.dataset.faviconRetryUrl;
-      if (retryUrl) {
-        img.src = retryUrl;
-        return;
-      }
-      img.src = getFaviconPlaceholderUrl(0);
-      return;
-    }
-    if (stage < 2) {
-      img.dataset.faviconFallbackStage = '2';
-      img.src = getFaviconPlaceholderUrl(2);
+      img.src = getFaviconPlaceholderUrl();
       return;
     }
     img.dataset.broken = 'true';
@@ -1430,7 +1413,7 @@
     }
 
     function createPlaceholderImage(className, alt) {
-      const img = createImage(className, getFaviconPlaceholderUrl(0), alt, '', false, false, true);
+      const img = createImage(className, getFaviconPlaceholderUrl(), alt, '', false, false, true);
       img.dataset.faviconFallbackStage = '1';
       return img;
     }
@@ -1438,11 +1421,9 @@
     function createFaviconImage(className, tab) {
       const alt = options.getMessage('tab_switcher_favicon_alt', 'Site icon');
       const favicon = String(tab.favIconUrl || '');
-      const img = favicon
+      return favicon
         ? createImage(className, favicon, alt, '', false, false, true)
         : createPlaceholderImage(className, alt);
-      img.dataset.faviconRetryUrl = String(tab.faviconRetryUrl || '');
-      return img;
     }
 
     function buildThumbChildren(thumbEl, tab, previousThumbnail, entering) {

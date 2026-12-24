@@ -426,9 +426,16 @@ test('[P1-2] split session storage isolates MRU stack and evicts oldest thumbnai
 });
 
 // ============================================================================
-// P1-3: Popup URL exclusion, Incognito isolation, and CSP-safe _favicon priority
+// P1-3: Popup URL exclusion, Incognito isolation, and service-worker proxied favicons
 // ============================================================================
-test('[P1-3] switcher-host URL and devtools are excluded; incognito is isolated in memory; _favicon is prioritized', async () => {
+test('[P1-3] switcher-host URL and devtools are excluded; incognito is isolated in memory; favicons are proxied as data URIs', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../manifest.json'), 'utf8'));
+  const warEntries = Array.isArray(manifest.web_accessible_resources) ? manifest.web_accessible_resources : [];
+  const exposesFavicon = warEntries.some((entry) =>
+    Array.isArray(entry.resources) && entry.resources.some((res) => String(res).includes('_favicon'))
+  );
+  assert.equal(exposesFavicon, false, 'manifest.json must not expose _favicon/* in web_accessible_resources');
+
   const popupHostTab = {
     id: 500,
     windowId: 100,
@@ -463,7 +470,21 @@ test('[P1-3] switcher-host URL and devtools are excluded; incognito is isolated 
     url: 'https://private.example/b'
   };
 
-  const h = createBackgroundHarness({ tabs: [popupHostTab, devtoolsTab, normalA, incogA, incogB] });
+  const fetchedUrls = [];
+  const mockFetch = async (url) => {
+    fetchedUrls.push(String(url));
+    const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    return {
+      ok: true,
+      headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => bytes.buffer
+    };
+  };
+
+  const h = createBackgroundHarness({
+    tabs: [popupHostTab, devtoolsTab, normalA, incogA, incogB],
+    fetch: mockFetch
+  });
   await h.flush();
 
   assert.equal(h.run('shouldTrackSwitcherTab')(popupHostTab), false, 'Popup host excluded by URL even before Set registration');
@@ -475,10 +496,18 @@ test('[P1-3] switcher-host URL and devtools are excluded; incognito is isolated 
 
   const normalItems = Array.from(h.run('getRecentTabsForSwitcher')([...h.tabs.values()], 10, false));
   assert.deepEqual(normalItems.map((t) => t.id), [10], 'Normal switcher never sees incognito, devtools, or popup-host tabs');
-  assert.match(normalItems[0].favIconUrl, /^chrome-extension:\/\/test-extension\/_favicon\//, 'Uses CSP-safe local _favicon service first');
+  assert.equal(normalItems[0].favIconUrl, '', 'Uncached normal tab does not leak raw _favicon/ URL before proxy resolution');
+  assert.equal(normalItems[0].faviconRetryUrl, '', 'Payload never exposes raw _favicon/ retry URL');
+
+  await h.run('resolveFaviconsForSwitcherItems')(normalItems, [...h.tabs.values()], false);
+  assert.match(normalItems[0].favIconUrl, /^data:image\/png;base64,/, 'Proxies local _favicon service into safe data:image/ URI');
+  assert.equal(fetchedUrls.length, 1);
+  assert.match(fetchedUrls[0], /^chrome-extension:\/\/test-extension\/_favicon\//);
 
   const incogItems = Array.from(h.run('getRecentTabsForSwitcher')([...h.tabs.values()], 70, true));
+  await h.run('resolveFaviconsForSwitcherItems')(incogItems, [...h.tabs.values()], true);
   assert.deepEqual(incogItems.map((t) => t.id), [70, 71], 'Incognito switcher works cleanly across incognito tabs');
+  assert.equal(fetchedUrls.length, 1, 'Incognito tabs never trigger _favicon/ fetches');
 
   await h.tick(300);
   const persistedJson = JSON.stringify(h.data.session);
