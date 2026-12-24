@@ -350,3 +350,268 @@ test('incognito tabs never fetch or receive async favicons', async () => {
   assert.match(getCard(30).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/);
   assert.match(getCard(31).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/);
 });
+
+test('service worker falls back to tab.favIconUrl with credentials:omit when _favicon/ fails', async () => {
+  const fetchCalls = [];
+  const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+  const mockFetch = async (url, init) => {
+    const urlStr = String(url);
+    fetchCalls.push({ url: urlStr, init });
+    if (urlStr.includes('/_favicon/')) {
+      return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+    if (urlStr === 'https://site.test/assets/logo.png') {
+      return {
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+        arrayBuffer: async () => pngBytes.buffer
+      };
+    }
+    throw new Error('unexpected url: ' + urlStr);
+  };
+
+  const tabA = {
+    id: 101,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'https://site.test/dashboard',
+    favIconUrl: 'https://site.test/assets/logo.png'
+  };
+  const tabB = {
+    id: 102,
+    windowId: 1,
+    active: false,
+    status: 'complete',
+    url: 'https://no-icon.test/',
+    favIconUrl: 'javascript:alert(1)'
+  };
+  const { h, getCard } = setupIntegratedFaviconHarness([tabA, tabB], mockFetch);
+  await h.flush();
+
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+
+  const remoteCall = fetchCalls.find((c) => c.url === 'https://site.test/assets/logo.png');
+  assert.ok(remoteCall, 'falls back to fetching tab.favIconUrl when _favicon/ returns 404');
+  assert.equal(remoteCall.init && remoteCall.init.credentials, 'omit', 'remote fallback fetch omits credentials');
+  assert.equal(
+    fetchCalls.some((c) => c.url.startsWith('javascript:')),
+    false,
+    'non-http(s) tab.favIconUrl is never fetched'
+  );
+
+  const cardA = getCard(101);
+  const cardB = getCard(102);
+  assert.match(cardA.querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/,
+    'tab with remote fallback renders its real favicon in title row');
+  assert.match(cardA.querySelector('.x-tab-switcher-favicon').src, /^data:image\/png;base64,/,
+    'tab with remote fallback renders its real favicon in thumb fallback');
+  assert.match(cardB.querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/,
+    'tab with genuinely unavailable favicon remains on inline SVG placeholder');
+});
+
+test('service worker detects Chrome default globe from un-typed _favicon/ response and replaces it with tab.favIconUrl', async () => {
+  const defaultGlobeBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 99, 99, 99, 99]);
+  const realServiceBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 7, 7, 7]);
+  const realSvgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+  const realSvgBytes = Uint8Array.from(Buffer.from(realSvgText, 'utf8'));
+  const fetchCalls = [];
+
+  const mockFetch = async (url, init) => {
+    const urlStr = String(url);
+    fetchCalls.push({ url: urlStr, init });
+    if (urlStr.includes('/_favicon/')) {
+      // Simulate real Chrome _favicon/: Content-Type header is omitted (null).
+      const isIndexed = urlStr.includes(encodeURIComponent('https://indexed.test/'));
+      const bytes = isIndexed ? realServiceBytes : defaultGlobeBytes;
+      return {
+        ok: true,
+        headers: { get: () => null },
+        arrayBuffer: async () => bytes.buffer
+      };
+    }
+    if (urlStr === 'https://spa.test/icon.svg') {
+      return {
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'text/xml; charset=utf-8' : null) },
+        arrayBuffer: async () => realSvgBytes.buffer
+      };
+    }
+    return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+  };
+
+  const tabSpa = {
+    id: 201,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'https://spa.test/unindexed-route',
+    favIconUrl: 'https://spa.test/icon.svg'
+  };
+  const tabIndexed = {
+    id: 202,
+    windowId: 1,
+    active: false,
+    status: 'complete',
+    url: 'https://indexed.test/',
+    favIconUrl: 'https://indexed.test/should-not-need-remote.png'
+  };
+  const { h, getCard } = setupIntegratedFaviconHarness([tabSpa, tabIndexed], mockFetch);
+  await h.flush();
+
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+  await h.flush();
+
+  // Unindexed SPA tab received default globe from _favicon/, detected it, and fell back to tab.favIconUrl SVG.
+  assert.match(getCard(201).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml;base64,/,
+    'replaces default globe with real SVG tab.favIconUrl (properly sniffed from text/xml)');
+  // Indexed tab got its real icon from _favicon/ and never needed a remote fetch.
+  assert.match(getCard(202).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/,
+    'keeps real _favicon/ PNG when it does not match default globe');
+  assert.equal(
+    fetchCalls.some((c) => c.url === 'https://indexed.test/should-not-need-remote.png'),
+    false,
+    'does not make unnecessary remote fetch when _favicon/ returned a real icon'
+  );
+});
+
+test('fetchFaviconAsDataUrl sniffs ICO/SVG/WebP/JPEG/GIF MIME types and rejects HTML error bodies', async () => {
+  const payloads = {
+    'https://mime.test/ico': { ct: 'application/octet-stream', bytes: Uint8Array.from([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]) },
+    'https://mime.test/svg': { ct: 'application/octet-stream', bytes: Uint8Array.from(Buffer.from('  <?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')) },
+    'https://mime.test/webp': { ct: '', bytes: Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]) },
+    'https://mime.test/jpg': { ct: 'binary/octet-stream', bytes: Uint8Array.from([0xFF, 0xD8, 0xFF, 0xE0]) },
+    'https://mime.test/gif': { ct: '', bytes: Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) },
+    'https://mime.test/html': { ct: '', bytes: Uint8Array.from(Buffer.from('<!DOCTYPE html><html><body>404</body></html>', 'utf8')) },
+    'https://mime.test/xml-non-svg': { ct: 'application/xml', bytes: Uint8Array.from(Buffer.from('<?xml version="1.0"?><error>nope</error>', 'utf8')) }
+  };
+  const h = createBackgroundHarness({
+    fetch: async (url) => {
+      const entry = payloads[String(url)];
+      return {
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? entry.ct : null) },
+        arrayBuffer: async () => entry.bytes.buffer
+      };
+    }
+  });
+  await h.flush();
+
+  assert.match(await h.run('fetchFaviconAsDataUrl')('https://mime.test/ico'), /^data:image\/x-icon;base64,/);
+  assert.match(await h.run('fetchFaviconAsDataUrl')('https://mime.test/svg'), /^data:image\/svg\+xml;base64,/);
+  assert.match(await h.run('fetchFaviconAsDataUrl')('https://mime.test/webp'), /^data:image\/webp;base64,/);
+  assert.match(await h.run('fetchFaviconAsDataUrl')('https://mime.test/jpg'), /^data:image\/jpeg;base64,/);
+  assert.match(await h.run('fetchFaviconAsDataUrl')('https://mime.test/gif'), /^data:image\/gif;base64,/);
+  assert.equal(await h.run('fetchFaviconAsDataUrl')('https://mime.test/html'), '', 'rejects HTML error page even without content-type');
+  assert.equal(await h.run('fetchFaviconAsDataUrl')('https://mime.test/xml-non-svg'), '', 'rejects non-SVG XML payload');
+});
+
+test('async favicon hydration falls back to executeScript when chrome.tabs.sendMessage fails', async () => {
+  const vm = require('node:vm');
+  const HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
+  const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 42, 42]);
+  let page;
+  let scriptFallbackCalls = 0;
+
+  const tabA = { id: 301, windowId: 1, active: true, status: 'complete', url: 'https://fallback-msg.test/a' };
+  const tabB = { id: 302, windowId: 1, active: false, status: 'complete', url: 'https://fallback-msg.test/b' };
+
+  const h = createBackgroundHarness({
+    tabs: [tabA, tabB],
+    fetch: async () => ({
+      ok: true,
+      headers: { get: () => 'image/png' },
+      arrayBuffer: async () => pngBytes.buffer
+    }),
+    configure(chrome) {
+      chrome.tabs.sendMessage = (tabId, request, cb) => {
+        if (request && request.action === 'updateTabSwitcherFavicons') {
+          chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
+          cb(undefined);
+          chrome.runtime.lastError = null;
+          return;
+        }
+        const response = page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request);
+        cb(response);
+      };
+      chrome.scripting.executeScript = (options, cb) => {
+        if (options.files) {
+          for (const file of options.files) {
+            vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), page.sandbox);
+          }
+        }
+        let result;
+        if (options.func) {
+          if (options.args && options.args[0] && options.args[0].action === 'updateTabSwitcherFavicons') {
+            scriptFallbackCalls += 1;
+          }
+          page.sandbox.scriptArgs = options.args || [];
+          result = vm.runInContext('(' + options.func.toString() + ')(...scriptArgs)', page.sandbox);
+        }
+        cb([{ result: result || { ok: true } }]);
+      };
+    }
+  });
+
+  page = setupPanelTestEnvironment((request, cb) => {
+    h.chrome.runtime.onMessage.emit(request, { tab: tabA }, cb || (() => {}));
+  }, { Date: h.context.Date, setTimeout: h.context.setTimeout, clearTimeout: h.context.clearTimeout });
+  page.mockChrome.runtime.id = 'test-extension';
+
+  await h.flush();
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  assert.ok(host, 'panel mounted');
+  assert.ok(scriptFallbackCalls >= 1, 'fell back to executeScript when tabs.sendMessage failed');
+  const cards = host.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  const cardA = cards.find((c) => c.dataset.tabId === '301');
+  const cardB = cards.find((c) => c.dataset.tabId === '302');
+  assert.match(cardA.querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/);
+  assert.match(cardB.querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/);
+});
+
+test('partial async favicon hydration updates resolved tabs while keeping failed tabs on placeholder and invalidates cache on favIconUrl update', async () => {
+  const pending = new Map();
+  const mockFetch = (url) => new Promise((resolve, reject) => {
+    pending.set(String(url), { resolve, reject });
+  });
+
+  const tabGood = { id: 401, windowId: 1, active: true, status: 'complete', url: 'https://good.test/' };
+  const tabMissing = { id: 402, windowId: 1, active: false, status: 'complete', url: 'https://missing.test/' };
+  const { h, getCard } = setupIntegratedFaviconHarness([tabGood, tabMissing], mockFetch);
+  await h.flush();
+
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+
+  assert.match(getCard(401).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/);
+  assert.match(getCard(402).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/);
+
+  // Resolve tabGood while tabMissing fails.
+  const goodKey = [...pending.keys()].find((u) => u.includes('good.test'));
+  const missingKey = [...pending.keys()].find((u) => u.includes('missing.test'));
+  pending.get(goodKey).resolve({
+    ok: true,
+    headers: { get: () => 'image/png' },
+    arrayBuffer: async () => Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer
+  });
+  pending.get(missingKey).reject(new Error('unavailable'));
+  await h.flush();
+
+  assert.match(getCard(401).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/,
+    'resolved tab updates immediately in partial hydration');
+  assert.match(getCard(402).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/,
+    'genuinely unavailable tab remains on inline SVG placeholder');
+
+  // Empty favIconUrl during reload must not wipe cached favicon; non-empty favIconUrl update invalidates cache.
+  assert.ok(h.run('getCachedFaviconDataUrl')('https://good.test/'), 'good.test is cached');
+  h.chrome.tabs.onUpdated.emit(401, { favIconUrl: '' }, tabGood);
+  assert.ok(h.run('getCachedFaviconDataUrl')('https://good.test/'), 'empty favIconUrl preserves cache');
+  h.chrome.tabs.onUpdated.emit(401, { favIconUrl: 'https://good.test/new-icon.png' }, tabGood);
+  assert.equal(h.run('getCachedFaviconDataUrl')('https://good.test/'), '', 'non-empty favIconUrl invalidates stale cache entry');
+});
+
