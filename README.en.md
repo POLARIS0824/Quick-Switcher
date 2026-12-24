@@ -48,11 +48,13 @@ If the popup is unavailable, QuickSwitcher falls back to a nearby tab. If no rec
 ## Development
 
 ```bash
-node --check background/main.js   # Check this file's syntax; check other JS files individually
-node --test                       # Unit tests using the built-in node:test runner
+node --check background/main.js             # Check this file's syntax; check other JS files individually
+node --test test/*.test.js                  # Unit tests using the built-in node:test runner
+node scripts/benchmark.js                   # Comparative performance benchmark (defaults to 886fe13 vs HEAD)
+node scripts/benchmark.js --base <ref1> --head <ref2> [--json] [--browser]
 ```
 
-Directory layout: `shared/` (shared settings schema and shortcut parser), `background/` (command orchestration, session coordinator, split state storage, MRU tracker, capture pipeline), `content/` (keyup observer, capture guard, and panel), `pages/` (settings, popup panel host, port bridge, onboarding), `assets/` (icons and placeholder), and `test/` (unit tests).
+Directory layout: `shared/` (shared settings schema and shortcut parser), `background/` (command orchestration, session coordinator, split state storage, MRU tracker, capture pipeline), `content/` (keyup observer, capture guard, and panel), `pages/` (settings, popup panel host, port bridge, onboarding), `assets/` (icons and placeholder), `scripts/` (comparative performance benchmark runner), and `test/` (unit tests).
 
 ## License
 
