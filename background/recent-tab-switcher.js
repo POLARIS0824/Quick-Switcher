@@ -154,6 +154,14 @@
       : defaultShouldIncludeTab;
     const recentStack = [];
     const thumbnailByTabId = new Map();
+    const dirtyThumbnailRevisions = new Map();
+    let thumbnailRevisionCounter = 0;
+
+    function markThumbnailDirty(tabId) {
+      thumbnailRevisionCounter += 1;
+      dirtyThumbnailRevisions.set(tabId, thumbnailRevisionCounter);
+      return thumbnailRevisionCounter;
+    }
 
     function trimStack() {
       if (recentStack.length > stackLimit) {
@@ -163,24 +171,30 @@
 
     function pruneThumbnails(now) {
       const referenceNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
-      Array.from(thumbnailByTabId.entries()).forEach(([tabId, entry]) => {
+      for (const [tabId, entry] of thumbnailByTabId) {
         const normalized = normalizeThumbnailEntry(tabId, entry, {
           now: referenceNow,
           ttlMs: thumbnailTtlMs
         });
         if (!normalized) {
           thumbnailByTabId.delete(tabId);
+          dirtyThumbnailRevisions.delete(tabId);
         }
-      });
+      }
+      if (thumbnailByTabId.size <= thumbnailLimit) {
+        return;
+      }
       const sortedEntries = Array.from(thumbnailByTabId.entries())
         .sort((a, b) => {
           const timeA = Number(a[1] && (a[1].updatedAt || a[1].capturedAt)) || 0;
           const timeB = Number(b[1] && (b[1].updatedAt || b[1].capturedAt)) || 0;
           return timeB - timeA;
         });
-      sortedEntries.slice(thumbnailLimit).forEach(([tabId]) => {
+      for (let index = thumbnailLimit; index < sortedEntries.length; index += 1) {
+        const tabId = sortedEntries[index][0];
         thumbnailByTabId.delete(tabId);
-      });
+        dirtyThumbnailRevisions.delete(tabId);
+      }
     }
 
     function removeStackEntry(tabId) {
@@ -202,6 +216,7 @@
       }
       const didRemoveStackEntry = removeStackEntry(tabId);
       const didRemoveThumbnail = thumbnailByTabId.delete(tabId);
+      dirtyThumbnailRevisions.delete(tabId);
       return didRemoveStackEntry || didRemoveThumbnail;
     }
 
@@ -245,6 +260,7 @@
       const sameUrl = normalizeUrl(previous.url) === normalizeUrl(snapshot.url);
       if (!sameUrl) {
         thumbnailByTabId.delete(tab.id);
+        dirtyThumbnailRevisions.delete(tab.id);
       }
       recentStack[existingIndex] = {
         ...previous,
@@ -334,6 +350,7 @@
       const value = typeof dataUrl === 'string' ? dataUrl : '';
       if (!value || !value.startsWith('data:image/')) {
         thumbnailByTabId.delete(tabId);
+        dirtyThumbnailRevisions.delete(tabId);
         return false;
       }
       const meta = metadata && typeof metadata === 'object' ? metadata : {};
@@ -349,9 +366,11 @@
       });
       if (!entry) {
         thumbnailByTabId.delete(tabId);
+        dirtyThumbnailRevisions.delete(tabId);
         return false;
       }
       thumbnailByTabId.set(tabId, entry);
+      markThumbnailDirty(tabId);
       pruneThumbnails(entry.capturedAt);
       return true;
     }
@@ -384,9 +403,11 @@
       });
       if (!entry) {
         thumbnailByTabId.delete(tabId);
+        dirtyThumbnailRevisions.delete(tabId);
         return false;
       }
       thumbnailByTabId.set(tabId, entry);
+      markThumbnailDirty(tabId);
       pruneThumbnails(entry.updatedAt);
       return true;
     }
@@ -398,6 +419,7 @@
       });
       if (!normalized) {
         thumbnailByTabId.delete(tabId);
+        dirtyThumbnailRevisions.delete(tabId);
         return {
           status: 'missing',
           reason: '',
@@ -467,6 +489,46 @@
       });
     }
 
+    function getDirtyThumbnails(optionsArg) {
+      const opts = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
+      const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+      pruneThumbnails(now);
+      const dirty = [];
+      for (const [tabId, revision] of dirtyThumbnailRevisions) {
+        const entry = thumbnailByTabId.get(tabId);
+        if (!entry) {
+          dirtyThumbnailRevisions.delete(tabId);
+          continue;
+        }
+        dirty.push({
+          tabId,
+          revision,
+          entry: { ...entry }
+        });
+      }
+      return dirty;
+    }
+
+    function hasLiveThumbnail(tabId) {
+      return typeof tabId === 'number' && thumbnailByTabId.has(tabId);
+    }
+
+    function markThumbnailsPersisted(revisions) {
+      if (!revisions) {
+        return;
+      }
+      const entries = revisions instanceof Map
+        ? revisions.entries()
+        : (Array.isArray(revisions) ? revisions : []);
+      for (const item of entries) {
+        const tabId = Array.isArray(item) ? item[0] : (item && item.tabId);
+        const revision = Array.isArray(item) ? item[1] : (item && item.revision);
+        if (typeof tabId === 'number' && dirtyThumbnailRevisions.get(tabId) === revision) {
+          dirtyThumbnailRevisions.delete(tabId);
+        }
+      }
+    }
+
     function exportState(optionsArg) {
       const opts = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
       const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
@@ -513,6 +575,7 @@
         : [];
       recentStack.splice(0, recentStack.length);
       thumbnailByTabId.clear();
+      dirtyThumbnailRevisions.clear();
       const stack = Array.isArray(state.stack) ? state.stack : [];
       const stackItems = shouldMerge ? pendingStack.concat(stack) : stack;
       stackItems.forEach((item) => {
@@ -544,6 +607,7 @@
         const entry = mergeThumbnailEntries(tabId, thumbnailByTabId.get(tabId), item, now);
         if (entry) {
           thumbnailByTabId.set(tabId, entry);
+          markThumbnailDirty(tabId);
         }
       });
       pruneThumbnails(now);
@@ -559,6 +623,9 @@
       setThumbnailStatus,
       getThumbnailState,
       getThumbnail,
+      getDirtyThumbnails,
+      hasLiveThumbnail,
+      markThumbnailsPersisted,
       getStackSnapshot,
       exportState,
       hydrateState,

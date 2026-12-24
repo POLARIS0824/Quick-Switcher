@@ -137,6 +137,15 @@
       return { thumbs, ids };
     }
 
+    function supportsDirtyTracking() {
+      return Boolean(
+        tracker &&
+        typeof tracker.getDirtyThumbnails === 'function' &&
+        typeof tracker.hasLiveThumbnail === 'function' &&
+        typeof tracker.markThumbnailsPersisted === 'function'
+      );
+    }
+
     async function writeWithThumbnailRemovalCheck(storageArea, batch, candidateIds) {
       const removedDuringWrite = new Set();
       activeWriteRemovedSets.add(removedDuringWrite);
@@ -147,10 +156,12 @@
         activeWriteRemovedSets.delete(removedDuringWrite);
       }
       if (result.ok) {
-        const postWriteLive = collectThumbState().ids;
+        const useLiveHelper = Boolean(tracker && typeof tracker.hasLiveThumbnail === 'function');
+        const postWriteLive = useLiveHelper ? null : collectThumbState().ids;
         const cleanupKeys = [];
         candidateIds.forEach((id) => {
-          if (removedDuringWrite.has(id) || !postWriteLive.has(id)) {
+          const isLive = useLiveHelper ? tracker.hasLiveThumbnail(id) : postWriteLive.has(id);
+          if (removedDuringWrite.has(id) || !isLive) {
             knownStoredThumbIds.delete(id);
             cleanupKeys.push(THUMBNAIL_KEY_PREFIX + id);
           } else {
@@ -299,7 +310,8 @@
         }
       }
       const storageArea = getStorageArea();
-      if (!storageArea || typeof storageArea.set !== 'function' || !tracker || typeof tracker.exportState !== 'function') {
+      const incremental = supportsDirtyTracking();
+      if (!storageArea || typeof storageArea.set !== 'function' || !tracker || (!incremental && typeof tracker.exportState !== 'function')) {
         return false;
       }
       if (legacyMigrationPending || legacyMigrationWrite) {
@@ -307,6 +319,92 @@
         if (migrated !== null) {
           return migrated;
         }
+      }
+      if (incremental) {
+        const collectStaleKeys = () => {
+          const keys = [];
+          Array.from(knownStoredThumbIds).forEach((tabId) => {
+            if (!tracker.hasLiveThumbnail(tabId)) {
+              knownStoredThumbIds.delete(tabId);
+              keys.push(THUMBNAIL_KEY_PREFIX + tabId);
+            }
+          });
+          return keys;
+        };
+        let dirtyEntries = tracker.getDirtyThumbnails();
+        for (let i = 0; i < 4; i += 1) {
+          const staleKeys = collectStaleKeys();
+          if (!staleKeys.length) {
+            break;
+          }
+          await storageRemove(storageArea, staleKeys);
+          dirtyEntries = tracker.getDirtyThumbnails();
+        }
+
+        const writeBatch = {};
+        const writeIds = new Set();
+        const writtenRevisions = new Map();
+        dirtyEntries.forEach(({ tabId, revision, entry }) => {
+          if (entry && Number.isInteger(tabId)) {
+            writeBatch[THUMBNAIL_KEY_PREFIX + tabId] = entry;
+            writeIds.add(tabId);
+            writtenRevisions.set(tabId, revision);
+          }
+        });
+
+        const writeKeys = Object.keys(writeBatch);
+        if (!writeKeys.length) {
+          return true;
+        }
+
+        let res = await writeWithThumbnailRemovalCheck(storageArea, writeBatch, writeIds);
+        if (res.ok) {
+          tracker.markThumbnailsPersisted(writtenRevisions);
+          return true;
+        }
+
+        if (isQuotaError(res.error) && typeof tracker.exportState === 'function') {
+          const liveThumbnails = collectThumbState().thumbs;
+          if (liveThumbnails.length > 1) {
+            // Evict oldest half of thumbnails and retry so fresh captures still persist.
+            const sortedNewest = liveThumbnails
+              .slice()
+              .sort((a, b) => (Number(b.updatedAt || b.capturedAt) || 0) - (Number(a.updatedAt || a.capturedAt) || 0));
+            const keepCount = Math.max(1, Math.floor(sortedNewest.length / 2));
+            const dropEntries = sortedNewest.slice(keepCount);
+            const dropKeys = [];
+            dropEntries.forEach((entry) => {
+              if (entry && typeof entry.tabId === 'number') {
+                if (typeof tracker.setThumbnail === 'function') {
+                  tracker.setThumbnail(entry.tabId, '', 0, {});
+                }
+                knownStoredThumbIds.delete(entry.tabId);
+                dropKeys.push(THUMBNAIL_KEY_PREFIX + entry.tabId);
+              }
+            });
+            if (dropKeys.length) {
+              await storageRemove(storageArea, dropKeys);
+            }
+            const survivingDirty = tracker.getDirtyThumbnails();
+            const retryBatch = {};
+            const retryIds = new Set();
+            const retryRevisions = new Map();
+            survivingDirty.forEach(({ tabId, revision, entry }) => {
+              if (entry && Number.isInteger(tabId)) {
+                retryBatch[THUMBNAIL_KEY_PREFIX + tabId] = entry;
+                retryIds.add(tabId);
+                retryRevisions.set(tabId, revision);
+              }
+            });
+            if (Object.keys(retryBatch).length) {
+              res = await writeWithThumbnailRemovalCheck(storageArea, retryBatch, retryIds);
+              if (res.ok) {
+                tracker.markThumbnailsPersisted(retryRevisions);
+              }
+            }
+          }
+        }
+        return res.ok;
       }
       const collectStaleKeys = (liveIds) => {
         const keys = [];

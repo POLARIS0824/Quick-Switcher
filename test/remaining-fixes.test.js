@@ -625,6 +625,7 @@ test('[Medium #8, #9, #10, #12 & Low #13, #14] key-observer, storage races, thum
   const ss2 = STATE_STORAGE.createSessionStateStorage({ tracker: tracker2, getStorageArea: () => mockArea2 });
   await ss2.ensureLoaded();
   tracker2.removeTab(10);
+  tracker2.setThumbnail(30, 'data:image/webp;base64,THIRTY_V2', thumbNow + 1, { url: 'https://example.com/30' });
   const persist2 = ss2.persistThumbnailsNow();
   for (let i = 0; i < 5 && !releaseSet; i += 1) {
     await Promise.resolve();
