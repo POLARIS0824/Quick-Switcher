@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to release (e.g. v1.5.5)'
+        description: 'Existing tag to release (e.g. v1.6.0)'
         required: true
         type: string
 
@@ -41,7 +41,7 @@ jobs:
           fi
 
       - name: Run tests
-        run: node --test test/
+        run: node --test test/*.test.js
 
       - name: Package extension
         run: |
