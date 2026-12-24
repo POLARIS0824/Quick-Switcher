@@ -184,3 +184,179 @@ test('a write requested during migration persists the newer MRU without reviving
   assert.equal(restarted.tracker.getThumbnail(1, tab(1).url), '');
   assert.equal(restarted.tracker.getThumbnail(2, tab(2).url), 'data:image/webp;base64,Ag==');
 });
+
+test('single-thumbnail update writes only 1 dirty key and invokes exportState 0 times', async () => {
+  const tracker = createRecentTabTracker({ limit: 12, thumbnailLimit: 12 });
+  let exportCalls = 0;
+  const wrappedTracker = Object.assign({}, tracker, {
+    exportState(...args) {
+      exportCalls += 1;
+      return tracker.exportState(...args);
+    }
+  });
+  const store = {};
+  const setBatches = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      setBatches.push(Object.keys(payload));
+      Object.assign(store, structuredClone(payload));
+      cb();
+    },
+    remove(keys, cb) {
+      (Array.isArray(keys) ? keys : [keys]).forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker: wrappedTracker,
+    getStorageArea: () => area
+  });
+  await storage.ensureLoaded();
+
+  const now = Date.now();
+  for (let id = 1; id <= 12; id += 1) {
+    wrappedTracker.recordTab(tab(id), now + id);
+    wrappedTracker.setThumbnail(id, `data:image/webp;base64,INIT_${id}`, now + id, { url: tab(id).url });
+  }
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  assert.equal(setBatches[0].length, 12);
+
+  exportCalls = 0;
+  setBatches.length = 0;
+  wrappedTracker.setThumbnail(5, 'data:image/webp;base64,UPDATED_5', now + 1000, { url: tab(5).url });
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  assert.deepEqual(setBatches, [['thumb:5']]);
+  assert.equal(exportCalls, 0);
+  assert.equal(store['thumb:5'].dataUrl, 'data:image/webp;base64,UPDATED_5');
+  assert.equal(store['thumb:1'].dataUrl, 'data:image/webp;base64,INIT_1');
+
+  // Calling persistThumbnailsNow again with no changes performs no storageSet writes.
+  setBatches.length = 0;
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  assert.equal(setBatches.length, 0);
+  assert.equal(exportCalls, 0);
+});
+
+test('thumbnail updated during async storageSet stays dirty and persists on next save', async () => {
+  const tracker = createRecentTabTracker({ limit: 5, thumbnailLimit: 12 });
+  const store = {};
+  let releaseFirstSet = null;
+  const setPayloads = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      setPayloads.push(structuredClone(payload));
+      const finish = () => {
+        Object.assign(store, structuredClone(payload));
+        cb();
+      };
+      if (setPayloads.length === 1) {
+        releaseFirstSet = finish;
+      } else {
+        finish();
+      }
+    },
+    remove(keys, cb) {
+      (Array.isArray(keys) ? keys : [keys]).forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area
+  });
+  await storage.ensureLoaded();
+
+  const now = Date.now();
+  tracker.recordTab(tab(1), now);
+  tracker.setThumbnail(1, 'data:image/webp;base64,V1', now, { url: tab(1).url });
+
+  const firstSave = storage.persistThumbnailsNow();
+  assert.equal(typeof releaseFirstSet, 'function');
+
+  // Update tab 1 while V1 write is still in flight.
+  tracker.setThumbnail(1, 'data:image/webp;base64,V2', now + 50, { url: tab(1).url });
+  releaseFirstSet();
+  assert.equal(await firstSave, true);
+  assert.equal(store['thumb:1'].dataUrl, 'data:image/webp;base64,V1');
+  assert.deepEqual(tracker.getDirtyThumbnails().map((item) => item.tabId), [1]);
+
+  // Next save persists V2 and clears dirty state.
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  assert.equal(store['thumb:1'].dataUrl, 'data:image/webp;base64,V2');
+  assert.deepEqual(tracker.getDirtyThumbnails(), []);
+});
+
+test('tab removed during async storageSet is cleaned up and not revived, and quota retry writes only surviving dirty entries', async () => {
+  const tracker = createRecentTabTracker({ limit: 5, thumbnailLimit: 12 });
+  const store = {};
+  let releaseSet = null;
+  let lastError = null;
+  let failNextWithQuota = false;
+  const setBatches = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      setBatches.push(Object.keys(payload));
+      const finish = () => {
+        if (failNextWithQuota) {
+          failNextWithQuota = false;
+          lastError = { message: 'QUOTA_BYTES quota exceeded' };
+          cb();
+          lastError = null;
+          return;
+        }
+        Object.assign(store, structuredClone(payload));
+        cb();
+      };
+      if (releaseSet === 'hold') {
+        releaseSet = finish;
+      } else {
+        finish();
+      }
+    },
+    remove(keys, cb) {
+      (Array.isArray(keys) ? keys : [keys]).forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area,
+    getRuntimeError: () => lastError
+  });
+  await storage.ensureLoaded();
+
+  const now = Date.now();
+  tracker.recordTab(tab(1), now);
+  tracker.recordTab(tab(2), now + 1);
+  tracker.recordTab(tab(3), now + 2);
+  tracker.setThumbnail(1, 'data:image/webp;base64,ONE', now, { url: tab(1).url });
+  tracker.setThumbnail(2, 'data:image/webp;base64,TWO', now + 1, { url: tab(2).url });
+  assert.equal(await storage.persistThumbnailsNow(), true);
+
+  // Hold storageSet while writing tab 3 and remove tab 3 mid-flight.
+  tracker.setThumbnail(3, 'data:image/webp;base64,THREE', now + 2, { url: tab(3).url });
+  releaseSet = 'hold';
+  const inflight = storage.persistThumbnailsNow();
+  assert.equal(typeof releaseSet, 'function');
+  tracker.removeTab(3);
+  storage.removeTabThumbnailFromStorage(3);
+  releaseSet();
+  releaseSet = null;
+  assert.equal(await inflight, true);
+  assert.equal(store['thumb:3'], undefined);
+
+  // Now add dirty tab 4 while tabs 1 and 2 are clean, and trigger a quota error.
+  tracker.recordTab(tab(4), now + 10);
+  tracker.setThumbnail(4, 'data:image/webp;base64,FOUR', now + 10, { url: tab(4).url });
+  setBatches.length = 0;
+  failNextWithQuota = true;
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  // First attempt wrote only dirty thumb:4; quota retry evicted oldest half (1, 2) and retried only surviving dirty thumb:4.
+  assert.deepEqual(setBatches, [['thumb:4'], ['thumb:4']]);
+  assert.equal(store['thumb:1'], undefined);
+  assert.equal(store['thumb:4'].dataUrl, 'data:image/webp;base64,FOUR');
+});
+

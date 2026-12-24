@@ -264,3 +264,59 @@ test('focusWindowAndActivateTab validates input and reports tab-update failures'
   assert.equal(failed.ok, false);
   assert.equal(failed.reason, 'no tab');
 });
+
+test('pruneThumbnails skips array sorting when thumbnail count is within thumbnailLimit', () => {
+  const tracker = createTracker({ thumbnailLimit: 3, thumbnailTtlMs: 6 * 60 * 60 * 1000 });
+  const now = Date.now();
+  const originalSort = Array.prototype.sort;
+  let sortCalls = 0;
+  Array.prototype.sort = function trackedSort(...args) {
+    sortCalls += 1;
+    return originalSort.apply(this, args);
+  };
+  try {
+    for (let id = 1; id <= 3; id += 1) {
+      tracker.setThumbnail(id, 'data:image/webp;base64,AAAA', now + id, { url: `https://a.example.com/${id}` });
+    }
+    tracker.setThumbnailStatus(2, 'failed', now + 10, { url: 'https://a.example.com/2', reason: 'retry' });
+    tracker.exportState({ now: now + 20 });
+    assert.equal(sortCalls, 0, 'pruneThumbnails must not sort when size <= thumbnailLimit');
+
+    tracker.setThumbnail(4, 'data:image/webp;base64,BBBB', now + 30, { url: 'https://a.example.com/4' });
+    assert.equal(sortCalls, 1, 'pruneThumbnails sorts when size exceeds thumbnailLimit');
+    assert.equal(tracker.hasLiveThumbnail(1), false, 'oldest thumbnail is evicted when exceeding thumbnailLimit');
+    assert.equal(tracker.hasLiveThumbnail(4), true);
+  } finally {
+    Array.prototype.sort = originalSort;
+  }
+});
+
+test('dirty thumbnail revision tracking handles setThumbnail, setThumbnailStatus, merged hydrateState, and ack', () => {
+  const tracker = createTracker({ thumbnailLimit: 6, thumbnailTtlMs: 6 * 60 * 60 * 1000 });
+  const now = Date.now();
+  tracker.setThumbnail(1, 'data:image/webp;base64,ONE', now, { url: 'https://a.example.com/1' });
+  tracker.setThumbnailStatus(2, 'pending', now + 1, { url: 'https://a.example.com/2' });
+
+  const initialDirty = tracker.getDirtyThumbnails({ now: now + 2 });
+  assert.deepEqual(initialDirty.map((item) => item.tabId).sort((a, b) => a - b), [1, 2]);
+
+  const rev1 = initialDirty.find((item) => item.tabId === 1).revision;
+  const rev2 = initialDirty.find((item) => item.tabId === 2).revision;
+
+  // Updating tab 1 bumps its revision; acknowledging the old revision must keep tab 1 dirty.
+  tracker.setThumbnail(1, 'data:image/webp;base64,ONE_V2', now + 3, { url: 'https://a.example.com/1' });
+  tracker.markThumbnailsPersisted(new Map([[1, rev1], [2, rev2]]));
+  const remainingDirty = tracker.getDirtyThumbnails({ now: now + 4 });
+  assert.deepEqual(remainingDirty.map((item) => item.tabId), [1]);
+
+  // Merging persisted state keeps pending local thumbnails dirty while leaving persisted-only ones clean.
+  const persisted = tracker.exportState({ now: now + 5 });
+  const coldTracker = createTracker({ thumbnailLimit: 6, thumbnailTtlMs: 6 * 60 * 60 * 1000 });
+  coldTracker.setThumbnail(3, 'data:image/webp;base64,THREE', now + 6, { url: 'https://a.example.com/3' });
+  coldTracker.hydrateState(persisted, { merge: true, now: now + 7 });
+  assert.deepEqual(coldTracker.getDirtyThumbnails({ now: now + 8 }).map((item) => item.tabId), [3]);
+  assert.equal(coldTracker.hasLiveThumbnail(1), true);
+  assert.equal(coldTracker.hasLiveThumbnail(2), true);
+  assert.equal(coldTracker.hasLiveThumbnail(3), true);
+});
+
