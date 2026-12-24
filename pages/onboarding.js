@@ -5,6 +5,9 @@
   const SHARED_SETTINGS = typeof globalThis !== 'undefined' && globalThis.QuickSwitchSettings
     ? globalThis.QuickSwitchSettings
     : null;
+  const PAGE_A11Y = typeof globalThis !== 'undefined' && globalThis.QuickSwitchPageA11y
+    ? globalThis.QuickSwitchPageA11y
+    : null;
   const UI_LANG_SYNC_KEY = SHARED_SETTINGS
     ? SHARED_SETTINGS.STORAGE_KEYS.UI_LANGUAGE
     : 'uiLanguage';
@@ -40,8 +43,8 @@
       customDesc: 'Chrome 允许您在原生扩展快捷键页面随时调整或重新绑定该快捷键。',
       btnShortcutsText: '配置快捷键',
       btnShortcutsCopied: '已复制网址到剪贴板',
-      linkGithub: '⭐ GitHub 仓库',
-      linkIssues: '💬 反馈建议 / 提交 Issue',
+      linkGithub: 'GitHub 仓库',
+      linkIssues: '反馈建议 / 提交 Issue',
       footerCopy: 'QuickSwitcher · 为极速与纯粹而生'
     },
     en: {
@@ -74,8 +77,8 @@
       customDesc: 'Chrome lets you customize and rebind this shortcut in the native extensions shortcuts page.',
       btnShortcutsText: 'Configure Shortcuts',
       btnShortcutsCopied: 'URL copied to clipboard',
-      linkGithub: '⭐ GitHub Repository',
-      linkIssues: '💬 Feedback & Issues',
+      linkGithub: 'GitHub Repository',
+      linkIssues: 'Feedback & Issues',
       footerCopy: 'QuickSwitcher · Built for speed and focus'
     }
   };
@@ -83,6 +86,10 @@
   let currentLang = 'en';
   let didManualLanguageSwitch = false;
   let copyFeedbackTimer = null;
+  const copyStatusEl = document.getElementById('shortcuts-copy-status');
+  const copyStatusAnnouncer = PAGE_A11Y && typeof PAGE_A11Y.createStatusAnnouncer === 'function' && copyStatusEl
+    ? PAGE_A11Y.createStatusAnnouncer({ politeEl: copyStatusEl, clearDelayMs: 2000 })
+    : null;
 
   function getInitialLang() {
     try {
@@ -111,6 +118,11 @@
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
     }
+    if (copyStatusAnnouncer) {
+      copyStatusAnnouncer.clear();
+    } else if (copyStatusEl) {
+      copyStatusEl.textContent = '';
+    }
     currentLang = lang === 'zh' ? 'zh' : 'en';
     try {
       localStorage.setItem(STORAGE_LANG_KEY, currentLang);
@@ -125,7 +137,11 @@
     }
 
     const strings = I18N[currentLang];
-    document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    if (PAGE_A11Y && typeof PAGE_A11Y.applyDocumentLang === 'function') {
+      PAGE_A11Y.applyDocumentLang(currentLang);
+    } else if (document.documentElement) {
+      document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    }
     document.title = strings.pageTitle;
 
     setElementText('hero-subtitle', strings.heroSubtitle);
@@ -163,9 +179,13 @@
 
     const btnZh = document.getElementById('lang-btn-zh');
     const btnEn = document.getElementById('lang-btn-en');
-    if (btnZh && btnEn) {
+    if (PAGE_A11Y && typeof PAGE_A11Y.syncToggleGroup === 'function') {
+      PAGE_A11Y.syncToggleGroup({ zh: btnZh, en: btnEn }, currentLang);
+    } else if (btnZh && btnEn) {
       btnZh.classList.toggle('active', currentLang === 'zh');
+      btnZh.setAttribute('aria-pressed', currentLang === 'zh' ? 'true' : 'false');
       btnEn.classList.toggle('active', currentLang === 'en');
+      btnEn.setAttribute('aria-pressed', currentLang === 'en' ? 'true' : 'false');
     }
   }
 
@@ -211,11 +231,17 @@
   function fallbackCopy(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(text).then(() => {
+        const copiedMsg = I18N[currentLang].btnShortcutsCopied;
+        if (copyStatusAnnouncer) {
+          copyStatusAnnouncer.announce(copiedMsg);
+        } else if (copyStatusEl) {
+          copyStatusEl.textContent = copiedMsg;
+        }
         if (shortcutsBtnText) {
           if (copyFeedbackTimer !== null) {
             clearTimeout(copyFeedbackTimer);
           }
-          shortcutsBtnText.textContent = I18N[currentLang].btnShortcutsCopied;
+          shortcutsBtnText.textContent = copiedMsg;
           copyFeedbackTimer = setTimeout(() => {
             copyFeedbackTimer = null;
             shortcutsBtnText.textContent = I18N[currentLang].btnShortcutsText;

@@ -4,6 +4,9 @@
   const SHARED = typeof globalThis !== 'undefined' && globalThis.QuickSwitchSettings
     ? globalThis.QuickSwitchSettings
     : null;
+  const PAGE_A11Y = typeof globalThis !== 'undefined' && globalThis.QuickSwitchPageA11y
+    ? globalThis.QuickSwitchPageA11y
+    : null;
   const KEYS = SHARED ? SHARED.STORAGE_KEYS : {
     ENABLED: 'enabled',
     SHOW_CLOSE_BUTTON: 'showCloseButton',
@@ -120,11 +123,14 @@
 
   const guideBtn = document.getElementById('guide-btn');
   const accentSwatches = Array.from(document.querySelectorAll('#accent-swatches .color-swatch'));
+  const accentRadios = Array.from(document.querySelectorAll('input[name="panelAccent"]'));
 
   function renderLocalizedText(uiLanguage) {
     currentLocale = resolveLocale(uiLanguage);
     strings = I18N[currentLocale];
-    if (document.documentElement) {
+    if (PAGE_A11Y && typeof PAGE_A11Y.applyDocumentLang === 'function') {
+      PAGE_A11Y.applyDocumentLang(uiLanguage);
+    } else if (document.documentElement) {
       document.documentElement.lang = currentLocale === 'zh' ? 'zh-CN' : 'en';
     }
     document.getElementById('subtitle').textContent = strings.subtitle;
@@ -158,6 +164,19 @@
       const label = strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)];
       swatch.title = label;
       swatch.setAttribute('aria-label', label);
+      if (typeof swatch.querySelector === 'function') {
+        const labelText = swatch.querySelector('.swatch-label-text');
+        if (labelText) {
+          labelText.textContent = label;
+        }
+      }
+    });
+    accentRadios.forEach((radio) => {
+      const value = radio.value;
+      const label = strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)];
+      if (label) {
+        radio.setAttribute('aria-label', label);
+      }
     });
   }
 
@@ -188,24 +207,44 @@
   };
   const thumbnailLimitSelect = document.getElementById('thumbnailLimit');
   const thumbnailTtlSelect = document.getElementById('thumbnailTtlHours');
-  const panelTabCountSelect = document.getElementById('panelTabCount');
-  const panelThemeSelect = document.getElementById('panelTheme');
-  const panelAccentSelect = document.getElementById('panelAccent');
+  const tabCountRadios = Array.from(document.querySelectorAll('input[name="panelTabCount"]'));
+  const themeRadios = Array.from(document.querySelectorAll('input[name="panelTheme"]'));
   const tabCountButtons = Array.from(document.querySelectorAll('#panel-tab-count-control .segmented-btn'));
   const themeButtons = Array.from(document.querySelectorAll('#panel-theme-control .segmented-btn'));
   const logsCountBadge = document.getElementById('logs-count-badge');
   const copyLogsBtn = document.getElementById('copy-logs-btn');
   const clearLogsBtn = document.getElementById('clear-logs-btn');
 
+  const statusAnnouncer = PAGE_A11Y && typeof PAGE_A11Y.createStatusAnnouncer === 'function'
+    ? PAGE_A11Y.createStatusAnnouncer({ politeEl: status, clearDelayMs: 1600 })
+    : null;
   let statusTimer = null;
 
-  function showStatus(text) {
+  function showStatus(text, options) {
+    const assertive = Boolean(options && (options.assertive || options.priority === 'assertive'));
+    if (statusAnnouncer) {
+      if (assertive) {
+        statusAnnouncer.announceError(text);
+      } else {
+        statusAnnouncer.announce(text);
+      }
+      return;
+    }
+    if (status && typeof status.setAttribute === 'function') {
+      status.setAttribute('role', assertive ? 'alert' : 'status');
+      status.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+      status.setAttribute('aria-atomic', 'true');
+    }
     status.textContent = text;
     if (statusTimer) {
       clearTimeout(statusTimer);
     }
     statusTimer = setTimeout(() => {
       status.textContent = '';
+      if (status && typeof status.setAttribute === 'function') {
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+      }
       statusTimer = null;
     }, 1600);
   }
@@ -223,31 +262,34 @@
 
   function applyTabCountUI(count) {
     const valueStr = String(count);
-    panelTabCountSelect.value = valueStr;
+    tabCountRadios.forEach((radio) => {
+      radio.checked = radio.value === valueStr;
+    });
     tabCountButtons.forEach((btn) => {
       const isSelected = btn.dataset.value === valueStr;
       btn.dataset.selected = isSelected ? 'true' : 'false';
-      btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
     });
   }
 
   function applyThemeUI(theme) {
     const validTheme = PANEL_THEME_VALUES.includes(theme) ? theme : DEFAULTS.panelTheme;
-    panelThemeSelect.value = validTheme;
+    themeRadios.forEach((radio) => {
+      radio.checked = radio.value === validTheme;
+    });
     themeButtons.forEach((btn) => {
       const isSelected = btn.dataset.value === validTheme;
       btn.dataset.selected = isSelected ? 'true' : 'false';
-      btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
     });
   }
 
   function applyAccentUI(accent) {
     const validAccent = PANEL_ACCENT_VALUES.includes(accent) ? accent : DEFAULTS.panelAccent;
-    panelAccentSelect.value = validAccent;
+    accentRadios.forEach((radio) => {
+      radio.checked = radio.value === validAccent;
+    });
     accentSwatches.forEach((swatch) => {
       const isSelected = swatch.dataset.value === validAccent;
       swatch.dataset.selected = isSelected ? 'true' : 'false';
-      swatch.setAttribute('aria-checked', isSelected ? 'true' : 'false');
     });
   }
 
@@ -263,12 +305,9 @@
     });
     thumbnailLimitSelect.disabled = true;
     thumbnailTtlSelect.disabled = true;
-    panelTabCountSelect.disabled = true;
-    panelThemeSelect.disabled = true;
-    panelAccentSelect.disabled = true;
-    tabCountButtons.forEach((btn) => { btn.disabled = true; });
-    themeButtons.forEach((btn) => { btn.disabled = true; });
-    accentSwatches.forEach((btn) => { btn.disabled = true; });
+    tabCountRadios.forEach((radio) => { radio.disabled = true; });
+    themeRadios.forEach((radio) => { radio.disabled = true; });
+    accentRadios.forEach((radio) => { radio.disabled = true; });
     return;
   }
 
@@ -313,7 +352,7 @@
         if (typeof revertUi === 'function') {
           revertUi();
         }
-        showStatus(strings.saveFailedLabel);
+        showStatus(strings.saveFailedLabel, { assertive: true });
         return;
       }
       savedState[field] = nextValue;
@@ -348,15 +387,19 @@
       if (!radio.checked) {
         return;
       }
+      applyMode(radio.value);
       persistSetting(KEYS.SPECIAL_HOST_MODE, 'specialHostMode', radio.value, () => {
         applyMode(savedState.specialHostMode);
       });
     });
   });
 
-  tabCountButtons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const val = Number(btn.dataset.value);
+  tabCountRadios.forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) {
+        return;
+      }
+      const val = Number(radio.value);
       applyTabCountUI(val);
       persistSetting(KEYS.PANEL_TAB_COUNT, 'panelTabCount', val, () => {
         applyTabCountUI(savedState.panelTabCount);
@@ -364,9 +407,12 @@
     });
   });
 
-  themeButtons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const val = btn.dataset.value;
+  themeRadios.forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) {
+        return;
+      }
+      const val = radio.value;
       applyThemeUI(val);
       persistSetting(KEYS.PANEL_THEME, 'panelTheme', val, () => {
         applyThemeUI(savedState.panelTheme);
@@ -374,9 +420,12 @@
     });
   });
 
-  accentSwatches.forEach((swatch) => {
-    swatch.addEventListener('click', () => {
-      const val = swatch.dataset.value;
+  accentRadios.forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) {
+        return;
+      }
+      const val = radio.value;
       applyAccentUI(val);
       persistSetting(KEYS.PANEL_ACCENT, 'panelAccent', val, () => {
         applyAccentUI(savedState.panelAccent);
@@ -452,7 +501,7 @@
     }
     chrome.runtime.sendMessage({ action: 'getDebugLogs' }, (response) => {
       if (chrome.runtime.lastError || !response || response.ok !== true) {
-        showStatus(strings.loadLogsFailedLabel);
+        showStatus(strings.loadLogsFailedLabel, { assertive: true });
         return;
       }
       const logs = response && Array.isArray(response.logs) ? response.logs : [];
@@ -473,7 +522,7 @@
       }
       chrome.runtime.sendMessage({ action: 'getDebugLogs' }, (response) => {
         if (chrome.runtime.lastError || !response || response.ok !== true) {
-          showStatus(strings.loadLogsFailedLabel);
+          showStatus(strings.loadLogsFailedLabel, { assertive: true });
           return;
         }
         const logs = response && Array.isArray(response.logs) ? response.logs : [];
@@ -483,7 +532,7 @@
         }
         Promise.resolve().then(() => QuickSwitchDebugLogs.copyLogsToClipboard(logs, navigator.clipboard)).then(() => {
           showStatus(`${strings.logsCopiedLabel} (${logs.length})`);
-        }).catch(() => showStatus(strings.copyFailedLabel));
+        }).catch(() => showStatus(strings.copyFailedLabel, { assertive: true }));
       });
     });
   }
@@ -496,14 +545,14 @@
       try {
         chrome.runtime.sendMessage({ action: 'clearDebugLogs' }, response => {
           if (chrome.runtime.lastError || !response || response.ok !== true) {
-            showStatus(strings.clearLogsFailedLabel);
+            showStatus(strings.clearLogsFailedLabel, { assertive: true });
             return;
           }
           showStatus(strings.logsClearedLabel);
           refreshLogsBadge();
         });
       } catch (error) {
-        showStatus(strings.clearLogsFailedLabel);
+        showStatus(strings.clearLogsFailedLabel, { assertive: true });
       }
     });
   }

@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <title>QuickSwitcher</title>
+  <link rel="stylesheet" href="theme-tokens.css">
+  <link rel="stylesheet" href="focus.css">
   <style>
     :root {
-      color-scheme: light dark;
       --accent-blue: #2563eb;
       --accent-violet: #7c3aed;
       --accent-teal: #0d9488;
@@ -20,8 +21,8 @@
       margin: 0;
       padding: 14px 16px 12px;
       font: 13px/1.5 system-ui, "Segoe UI", -apple-system, sans-serif;
-      color: #0f172a;
-      background: #ffffff;
+      color: var(--color-text-primary);
+      background: var(--color-bg-popup);
     }
     header {
       display: flex;
@@ -51,27 +52,33 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      min-height: 24px;
       padding: 3px 8px;
-      color: var(--accent-blue);
-      background: rgba(37, 99, 235, 0.08);
-      border: 1px solid rgba(37, 99, 235, 0.2);
+      color: var(--color-accent-text);
+      background: var(--color-accent-tint);
+      border: 1px solid var(--color-accent-border);
       border-radius: 6px;
       cursor: pointer;
       text-decoration: none;
       transition: background 120ms ease, border-color 120ms ease;
     }
     .guide-btn:hover {
-      background: rgba(37, 99, 235, 0.16);
-      border-color: var(--accent-blue);
+      background: var(--color-accent-tint-hover);
+      border-color: var(--color-accent-text);
+    }
+    .guide-btn:focus-visible {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .subtitle {
       margin: 0 0 12px;
       font-size: 11.5px;
-      color: #64748b;
+      color: var(--color-text-muted);
     }
     .card-section {
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
+      background: var(--color-surface-section);
+      border: 1px solid var(--color-border);
       border-radius: 10px;
       padding: 10px 12px;
       margin-bottom: 10px;
@@ -81,8 +88,11 @@
       font-weight: 650;
       text-transform: uppercase;
       letter-spacing: 0.5px;
-      color: #64748b;
+      color: var(--color-text-muted);
       margin: 0 0 8px;
+    }
+    .logs-count-badge {
+      font-weight: 400;
     }
     .switch-row {
       display: flex;
@@ -94,7 +104,7 @@
     .switch-row + .switch-row {
       margin-top: 8px;
       padding-top: 8px;
-      border-top: 1px solid #e2e8f0;
+      border-top: 1px solid var(--color-border);
     }
     .switch-label {
       font-weight: 550;
@@ -109,7 +119,7 @@
     }
     .switch-desc {
       font-size: 11px;
-      color: #64748b;
+      color: var(--color-text-muted);
       line-height: 1.3;
     }
     .switch {
@@ -129,7 +139,7 @@
       position: absolute;
       cursor: pointer;
       inset: 0;
-      background-color: #cbd5e1;
+      background-color: var(--color-switch-track);
       transition: 180ms cubic-bezier(0.4, 0, 0.2, 1);
       border-radius: 20px;
     }
@@ -146,14 +156,15 @@
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
     }
     input:checked + .slider {
-      background-color: var(--accent-blue);
+      background-color: var(--color-switch-track-checked);
     }
     input:checked + .slider:before {
       transform: translateX(16px);
     }
     input:focus-visible + .slider {
-      outline: 2px solid var(--accent-blue);
+      outline: 2px solid transparent;
       outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .setting-group {
       margin-bottom: 10px;
@@ -166,19 +177,41 @@
       padding: 6px 0;
     }
     .setting-row + .setting-row {
-      border-top: 1px solid #e2e8f0;
+      border-top: 1px solid var(--color-border);
     }
-    .setting-row label {
+    .setting-fieldset {
+      border: 0;
+      margin: 0;
+      min-inline-size: 0;
+    }
+    .setting-row > label,
+    .setting-fieldset > .setting-legend {
       font-size: 12px;
       font-weight: 550;
-      color: #334155;
+      color: var(--color-text-secondary);
+    }
+    .setting-fieldset > .setting-legend {
+      float: left;
+      margin: 0;
+      padding: 0;
+    }
+    .mode-fieldset {
+      border: 0;
+      margin: 0;
+      padding: 0;
+      min-inline-size: 0;
+    }
+    .mode-fieldset > legend.section-title {
+      padding: 0;
+      width: 100%;
     }
     .segmented-control {
       display: flex;
-      background: #e2e8f0;
+      background: var(--color-surface-control);
       padding: 2px;
       border-radius: 8px;
       gap: 2px;
+      flex-shrink: 0;
     }
     .segmented-btn {
       font: inherit;
@@ -186,7 +219,9 @@
       font-weight: 500;
       border: 0;
       background: transparent;
-      color: #64748b;
+      color: var(--color-text-muted);
+      min-width: 24px;
+      min-height: 24px;
       padding: 3px 8px;
       border-radius: 6px;
       cursor: pointer;
@@ -197,24 +232,32 @@
       user-select: none;
       transition: background 130ms ease, color 130ms ease, box-shadow 130ms ease;
     }
+    .segmented-input:checked + .segmented-btn,
     .segmented-btn[data-selected="true"] {
-      background: #ffffff;
-      color: #0f172a;
+      background: var(--color-surface-selected);
+      color: var(--color-text-primary);
       font-weight: 600;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
     }
+    .segmented-input:focus-visible + .segmented-btn,
     .segmented-btn:focus-visible {
-      outline: 2px solid var(--accent-blue);
-      outline-offset: 1px;
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
+    }
+    .segmented-input:disabled + .segmented-btn {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
     .color-swatches {
       display: flex;
-      gap: 7px;
+      gap: 6px;
       align-items: center;
+      flex-shrink: 0;
     }
     .color-swatch {
-      width: 20px;
-      height: 20px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       border: 0;
       cursor: pointer;
@@ -224,22 +267,33 @@
       align-items: center;
       justify-content: center;
       color: #ffffff;
-      outline: none;
       transition: transform 120ms ease, box-shadow 120ms ease;
     }
     .color-swatch:hover {
-      transform: scale(1.18);
+      transform: scale(1.12);
     }
+    .swatch-input:checked + .color-swatch,
     .color-swatch[data-selected="true"] {
-      box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--swatch-color);
+      box-shadow: 0 0 0 2px var(--color-swatch-ring-gap), 0 0 0 4px var(--swatch-color);
+    }
+    .swatch-input:focus-visible + .color-swatch,
+    .color-swatch:focus-visible {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
+    }
+    .swatch-input:disabled + .color-swatch {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
     .color-swatch svg {
       opacity: 0;
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       stroke-width: 2.8;
       stroke: currentColor;
     }
+    .swatch-input:checked + .color-swatch svg,
     .color-swatch[data-selected="true"] svg {
       opacity: 1;
     }
@@ -253,19 +307,27 @@
       gap: 8px;
       align-items: flex-start;
       padding: 7px 10px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid var(--color-border-strong);
       border-radius: 8px;
       cursor: pointer;
-      background: #ffffff;
+      background: var(--color-surface-card);
       transition: border-color 130ms ease, background 130ms ease;
     }
     .option[data-selected="true"] {
-      border-color: var(--accent-blue);
-      background: rgba(37, 99, 235, 0.07);
+      border-color: var(--color-primary-bg);
+      background: var(--color-accent-tint-subtle);
+    }
+    .option:has(input:focus-visible) {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .option input {
       margin: 3px 0 0;
-      accent-color: var(--accent-blue);
+      accent-color: var(--color-primary-bg);
+    }
+    .option input:focus-visible {
+      outline: none;
     }
     .option .text strong {
       display: block;
@@ -277,22 +339,23 @@
       margin-top: 1px;
       font-size: 11px;
       font-weight: 400;
-      color: #64748b;
+      color: var(--color-text-muted);
       line-height: 1.35;
     }
     select.compact-select {
       font: inherit;
       font-size: 12px;
       padding: 3px 6px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid var(--color-border-strong);
       border-radius: 6px;
-      background: #ffffff;
+      background: var(--color-surface-input);
       color: inherit;
-      accent-color: var(--accent-blue);
+      accent-color: var(--color-primary-bg);
     }
     select.compact-select:focus-visible {
-      outline: 2px solid var(--accent-blue);
-      outline-offset: 1px;
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .log-row {
       display: flex;
@@ -303,11 +366,12 @@
     .log-btn {
       font: inherit;
       font-size: 11.5px;
+      min-height: 24px;
       padding: 4px 10px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid var(--color-border-strong);
       border-radius: 6px;
-      background: #ffffff;
-      color: #334155;
+      background: var(--color-surface-input);
+      color: var(--color-text-secondary);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -315,26 +379,31 @@
       transition: all 120ms ease;
     }
     .log-btn:hover {
-      background: rgba(37, 99, 235, 0.08);
-      border-color: var(--accent-blue);
-      color: var(--accent-blue);
+      background: var(--color-accent-tint);
+      border-color: var(--color-accent-text);
+      color: var(--color-accent-text);
+    }
+    .log-btn:focus-visible {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .log-btn-secondary {
-      color: #64748b;
+      color: var(--color-text-muted);
     }
     .log-btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
-      border-color: #cbd5e1 !important;
+      border-color: var(--color-border-strong) !important;
       background: transparent !important;
-      color: #94a3b8 !important;
+      color: var(--color-text-muted) !important;
     }
     .status {
       min-height: 16px;
       margin: 4px 0 2px;
       font-size: 11.5px;
       font-weight: 500;
-      color: var(--accent-blue);
+      color: var(--color-accent-text);
       text-align: center;
       transition: opacity 150ms ease;
     }
@@ -345,16 +414,22 @@
       gap: 8px;
       margin-top: 4px;
       padding-top: 8px;
-      border-top: 1px solid #e2e8f0;
+      border-top: 1px solid var(--color-border);
       font-size: 11.5px;
-      color: #64748b;
+      color: var(--color-text-muted);
     }
     footer a {
-      color: var(--accent-blue);
+      color: var(--color-accent-text);
       text-decoration: none;
+      border-radius: 4px;
     }
     footer a:hover {
       text-decoration: underline;
+    }
+    footer a:focus-visible {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: var(--focus-ring-shadow);
     }
     .visually-hidden {
       position: absolute;
@@ -364,93 +439,26 @@
       margin: -1px;
       overflow: hidden;
       clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
       border: 0;
     }
 
     @media (prefers-color-scheme: dark) {
-      body {
-        color: #f8fafc;
-        background: #0f172a;
-      }
-      .subtitle,
-      .switch-desc,
-      .option .text span,
-      .setting-row label,
+      .card-section,
+      .switch-row + .switch-row,
+      .setting-row + .setting-row,
       footer {
-        color: #94a3b8;
+        border-color: var(--color-border-strong);
       }
-      .card-section {
-        background: #1e293b;
-        border-color: #334155;
-      }
-      .section-title {
-        color: #94a3b8;
-      }
-      .switch-row + .switch-row {
-        border-color: #334155;
-      }
-      .slider {
-        background-color: #475569;
-      }
-      input:checked + .slider {
-        background-color: #3b82f6;
-      }
-      .setting-row + .setting-row {
-        border-color: #334155;
-      }
-      .segmented-control {
-        background: #0f172a;
-      }
-      .segmented-btn {
-        color: #94a3b8;
-      }
-      .segmented-btn[data-selected="true"] {
-        background: #334155;
-        color: #f8fafc;
-      }
-      .color-swatch[data-selected="true"] {
-        box-shadow: 0 0 0 2px #0f172a, 0 0 0 4px var(--swatch-color);
+      .setting-row > label,
+      .setting-fieldset > .setting-legend {
+        color: var(--color-text-muted);
       }
       .option {
-        background: #1e293b;
-        border-color: #334155;
+        background: var(--color-surface-section);
       }
       .option[data-selected="true"] {
-        border-color: #3b82f6;
-        background: rgba(59, 130, 246, 0.14);
-      }
-      select.compact-select {
-        background: #0f172a;
-        border-color: #334155;
-      }
-      .log-btn {
-        background: #0f172a;
-        border-color: #334155;
-        color: #e2e8f0;
-      }
-      .log-btn:hover {
-        background: rgba(59, 130, 246, 0.14);
-        border-color: #3b82f6;
-        color: #60a5fa;
-      }
-      .log-btn-secondary {
-        color: #94a3b8;
-      }
-      footer {
-        border-color: #334155;
-      }
-      footer a,
-      .status {
-        color: #60a5fa;
-      }
-      .guide-btn {
-        color: #60a5fa;
-        background: rgba(59, 130, 246, 0.14);
-        border-color: rgba(59, 130, 246, 0.3);
-      }
-      .guide-btn:hover {
-        background: rgba(59, 130, 246, 0.22);
-        border-color: #60a5fa;
+        border-color: var(--color-accent-text);
       }
     }
   </style>
@@ -462,148 +470,153 @@
       <h1>QuickSwitcher</h1>
     </div>
     <button type="button" class="guide-btn" id="guide-btn" title="查看快捷键与使用说明">
-      <span>📖</span>
+      <span aria-hidden="true">📖</span>
       <span id="guide-btn-text">使用指南</span>
     </button>
   </header>
-  <p class="subtitle" id="subtitle"></p>
 
-  <div class="card-section">
-    <div class="switch-row">
-      <label for="enabled" class="switch-label" id="enabled-label"></label>
-      <label class="switch">
-        <input type="checkbox" id="enabled">
-        <span class="slider"></span>
-      </label>
-    </div>
-    <div class="switch-row">
-      <div class="switch-text-col">
-        <label for="showCloseButton" class="switch-label" id="show-close-button-label"></label>
-        <span class="switch-desc" id="show-close-button-desc"></span>
+  <main>
+    <p class="subtitle" id="subtitle"></p>
+
+    <div class="card-section">
+      <div class="switch-row">
+        <label for="enabled" class="switch-label" id="enabled-label"></label>
+        <label class="switch">
+          <input type="checkbox" id="enabled">
+          <span class="slider"></span>
+        </label>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="showCloseButton">
-        <span class="slider"></span>
-      </label>
-    </div>
-  </div>
-
-  <div class="card-section">
-    <div class="section-title" id="panel-label"></div>
-    <div class="setting-row">
-      <label id="panel-count-label"></label>
-      <div class="segmented-control" id="panel-tab-count-control" role="radiogroup">
-        <button type="button" class="segmented-btn" data-value="5" role="radio" aria-checked="false">5</button>
-        <button type="button" class="segmented-btn" data-value="7" role="radio" aria-checked="false">7</button>
-        <button type="button" class="segmented-btn" data-value="10" role="radio" aria-checked="false">10</button>
+      <div class="switch-row">
+        <div class="switch-text-col">
+          <label for="showCloseButton" class="switch-label" id="show-close-button-label"></label>
+          <span class="switch-desc" id="show-close-button-desc"></span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="showCloseButton">
+          <span class="slider"></span>
+        </label>
       </div>
-      <select id="panelTabCount" class="visually-hidden">
-        <option value="5">5</option>
-        <option value="7">7</option>
-        <option value="10">10</option>
-      </select>
     </div>
-    <div class="setting-row">
-      <label id="panel-theme-label"></label>
-      <div class="segmented-control" id="panel-theme-control" role="radiogroup">
-        <button type="button" class="segmented-btn" data-value="auto" role="radio" aria-checked="false" id="theme-btn-auto">💻 自动</button>
-        <button type="button" class="segmented-btn" data-value="light" role="radio" aria-checked="false" id="theme-btn-light">☀️ 浅色</button>
-        <button type="button" class="segmented-btn" data-value="dark" role="radio" aria-checked="false" id="theme-btn-dark">🌙 深色</button>
+
+    <div class="card-section">
+      <h2 class="section-title" id="panel-label"></h2>
+      <fieldset class="setting-row setting-fieldset">
+        <legend class="setting-legend" id="panel-count-label"></legend>
+        <div class="segmented-control" id="panel-tab-count-control">
+          <input type="radio" class="visually-hidden segmented-input" name="panelTabCount" id="panel-tab-count-5" value="5">
+          <label class="segmented-btn" for="panel-tab-count-5" data-value="5">5</label>
+          <input type="radio" class="visually-hidden segmented-input" name="panelTabCount" id="panel-tab-count-7" value="7">
+          <label class="segmented-btn" for="panel-tab-count-7" data-value="7">7</label>
+          <input type="radio" class="visually-hidden segmented-input" name="panelTabCount" id="panel-tab-count-10" value="10">
+          <label class="segmented-btn" for="panel-tab-count-10" data-value="10">10</label>
+        </div>
+      </fieldset>
+      <fieldset class="setting-row setting-fieldset">
+        <legend class="setting-legend" id="panel-theme-label"></legend>
+        <div class="segmented-control" id="panel-theme-control">
+          <input type="radio" class="visually-hidden segmented-input" name="panelTheme" id="panel-theme-auto" value="auto">
+          <label class="segmented-btn" for="panel-theme-auto" data-value="auto" id="theme-btn-auto">💻 自动</label>
+          <input type="radio" class="visually-hidden segmented-input" name="panelTheme" id="panel-theme-light" value="light">
+          <label class="segmented-btn" for="panel-theme-light" data-value="light" id="theme-btn-light">☀️ 浅色</label>
+          <input type="radio" class="visually-hidden segmented-input" name="panelTheme" id="panel-theme-dark" value="dark">
+          <label class="segmented-btn" for="panel-theme-dark" data-value="dark" id="theme-btn-dark">🌙 深色</label>
+        </div>
+      </fieldset>
+      <fieldset class="setting-row setting-fieldset">
+        <legend class="setting-legend" id="panel-accent-label"></legend>
+        <div class="color-swatches" id="accent-swatches">
+          <input type="radio" class="visually-hidden swatch-input" name="panelAccent" id="panel-accent-default" value="default">
+          <label class="color-swatch" for="panel-accent-default" data-value="default" style="--swatch-color: var(--accent-blue); background-color: var(--accent-blue);" title="默认蓝">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
+            <span class="visually-hidden swatch-label-text">默认蓝</span>
+          </label>
+          <input type="radio" class="visually-hidden swatch-input" name="panelAccent" id="panel-accent-violet" value="violet">
+          <label class="color-swatch" for="panel-accent-violet" data-value="violet" style="--swatch-color: var(--accent-violet); background-color: var(--accent-violet);" title="紫色">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
+            <span class="visually-hidden swatch-label-text">紫色</span>
+          </label>
+          <input type="radio" class="visually-hidden swatch-input" name="panelAccent" id="panel-accent-teal" value="teal">
+          <label class="color-swatch" for="panel-accent-teal" data-value="teal" style="--swatch-color: var(--accent-teal); background-color: var(--accent-teal);" title="青色">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
+            <span class="visually-hidden swatch-label-text">青色</span>
+          </label>
+          <input type="radio" class="visually-hidden swatch-input" name="panelAccent" id="panel-accent-orange" value="orange">
+          <label class="color-swatch" for="panel-accent-orange" data-value="orange" style="--swatch-color: var(--accent-orange); background-color: var(--accent-orange);" title="橙色">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
+            <span class="visually-hidden swatch-label-text">橙色</span>
+          </label>
+          <input type="radio" class="visually-hidden swatch-input" name="panelAccent" id="panel-accent-pink" value="pink">
+          <label class="color-swatch" for="panel-accent-pink" data-value="pink" style="--swatch-color: var(--accent-pink); background-color: var(--accent-pink);" title="粉色">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
+            <span class="visually-hidden swatch-label-text">粉色</span>
+          </label>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="card-section">
+      <fieldset class="mode-fieldset">
+        <legend class="section-title" id="mode-label"></legend>
+        <div class="options">
+          <label class="option" id="option-popup">
+            <input type="radio" name="specialHostMode" value="popup">
+            <span class="text">
+              <strong id="popup-title"></strong>
+              <span id="popup-desc"></span>
+            </span>
+          </label>
+          <label class="option" id="option-borrow">
+            <input type="radio" name="specialHostMode" value="borrow">
+            <span class="text">
+              <strong id="borrow-title"></strong>
+              <span id="borrow-desc"></span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="card-section">
+      <h2 class="section-title" id="thumbnail-label"></h2>
+      <div class="setting-row">
+        <label for="thumbnailLimit" id="thumbnail-limit-label"></label>
+        <select id="thumbnailLimit" class="compact-select">
+          <option value="12">12</option>
+          <option value="20">20</option>
+          <option value="24">24</option>
+          <option value="36">36</option>
+        </select>
       </div>
-      <select id="panelTheme" class="visually-hidden">
-        <option value="auto"></option>
-        <option value="light"></option>
-        <option value="dark"></option>
-      </select>
-    </div>
-    <div class="setting-row">
-      <label id="panel-accent-label"></label>
-      <div class="color-swatches" id="accent-swatches" role="radiogroup">
-        <button type="button" class="color-swatch" data-value="default" style="--swatch-color: var(--accent-blue); background-color: var(--accent-blue);" role="radio" aria-checked="false" title="默认蓝">
-          <svg viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
-        </button>
-        <button type="button" class="color-swatch" data-value="violet" style="--swatch-color: var(--accent-violet); background-color: var(--accent-violet);" role="radio" aria-checked="false" title="紫色">
-          <svg viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
-        </button>
-        <button type="button" class="color-swatch" data-value="teal" style="--swatch-color: var(--accent-teal); background-color: var(--accent-teal);" role="radio" aria-checked="false" title="青色">
-          <svg viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
-        </button>
-        <button type="button" class="color-swatch" data-value="orange" style="--swatch-color: var(--accent-orange); background-color: var(--accent-orange);" role="radio" aria-checked="false" title="橙色">
-          <svg viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
-        </button>
-        <button type="button" class="color-swatch" data-value="pink" style="--swatch-color: var(--accent-pink); background-color: var(--accent-pink);" role="radio" aria-checked="false" title="粉色">
-          <svg viewBox="0 0 16 16" fill="none"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>
-        </button>
+      <div class="setting-row">
+        <label for="thumbnailTtlHours" id="thumbnail-ttl-label"></label>
+        <select id="thumbnailTtlHours" class="compact-select">
+          <option value="2">2h</option>
+          <option value="6">6h</option>
+          <option value="12">12h</option>
+        </select>
       </div>
-      <select id="panelAccent" class="visually-hidden">
-        <option value="default"></option>
-        <option value="violet"></option>
-        <option value="teal"></option>
-        <option value="orange"></option>
-        <option value="pink"></option>
-      </select>
     </div>
-  </div>
 
-  <div class="card-section">
-    <div class="section-title" id="mode-label"></div>
-    <div class="options">
-      <label class="option" id="option-popup">
-        <input type="radio" name="specialHostMode" value="popup">
-        <span class="text">
-          <strong id="popup-title"></strong>
-          <span id="popup-desc"></span>
-        </span>
-      </label>
-      <label class="option" id="option-borrow">
-        <input type="radio" name="specialHostMode" value="borrow">
-        <span class="text">
-          <strong id="borrow-title"></strong>
-          <span id="borrow-desc"></span>
-        </span>
-      </label>
+    <div class="card-section">
+      <h2 class="section-title">
+        <span id="logs-label"></span>
+        <span id="logs-count-badge" class="logs-count-badge"></span>
+      </h2>
+      <div class="log-row">
+        <button type="button" id="copy-logs-btn" class="log-btn"></button>
+        <button type="button" id="clear-logs-btn" class="log-btn log-btn-secondary"></button>
+      </div>
     </div>
-  </div>
 
-  <div class="card-section">
-    <div class="section-title" id="thumbnail-label"></div>
-    <div class="setting-row">
-      <label for="thumbnailLimit" id="thumbnail-limit-label"></label>
-      <select id="thumbnailLimit" class="compact-select">
-        <option value="12">12</option>
-        <option value="20">20</option>
-        <option value="24">24</option>
-        <option value="36">36</option>
-      </select>
-    </div>
-    <div class="setting-row">
-      <label for="thumbnailTtlHours" id="thumbnail-ttl-label"></label>
-      <select id="thumbnailTtlHours" class="compact-select">
-        <option value="2">2h</option>
-        <option value="6">6h</option>
-        <option value="12">12h</option>
-      </select>
-    </div>
-  </div>
-
-  <div class="card-section">
-    <div class="section-title">
-      <span id="logs-label"></span>
-      <span id="logs-count-badge" style="font-weight: 400; opacity: 0.8;"></span>
-    </div>
-    <div class="log-row">
-      <button type="button" id="copy-logs-btn" class="log-btn"></button>
-      <button type="button" id="clear-logs-btn" class="log-btn log-btn-secondary"></button>
-    </div>
-  </div>
-
-  <p class="status" id="status"></p>
+    <p class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
 
   <footer>
     <span id="version"></span>
     <a href="https://github.com/POLARIS0824/Quick-Switcher" target="_blank" rel="noreferrer">GitHub</a>
   </footer>
   <script src="../shared/settings.js"></script>
+  <script src="../shared/page-a11y.js"></script>
   <script src="../background/debug-logs.js"></script>
   <script src="popup.js"></script>
 </body>

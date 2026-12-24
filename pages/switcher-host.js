@@ -8,6 +8,15 @@
   const COMMIT_MODIFIER_KEYS = { Alt: true, Control: true, Meta: true, Shift: true };
 
   const loadedAt = Date.now();
+  if (typeof globalThis !== 'undefined' &&
+      globalThis.QuickSwitchPageA11y &&
+      typeof globalThis.QuickSwitchPageA11y.syncDocumentLang === 'function') {
+    globalThis.QuickSwitchPageA11y.syncDocumentLang({
+      document: typeof document !== 'undefined' ? document : null,
+      navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : '',
+      chromeApi: typeof chrome !== 'undefined' ? chrome : null
+    });
+  }
   let focusedAt = Date.now();
   let sawTrustedKeyEvent = false;
   let sawTrustedKeydown = false;

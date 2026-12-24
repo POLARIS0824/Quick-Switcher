@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --color-bg-page: #f8fafc;
+  --color-bg-popup: #ffffff;
+  --color-surface-card: #ffffff;
+  --color-surface-section: #f8fafc;
+  --color-surface-control: #e2e8f0;
+  --color-surface-selected: #ffffff;
+  --color-surface-input: #ffffff;
+  --color-swatch-ring-gap: #ffffff;
+
+  /* Borders */
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+
+  /* Text */
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #334155;
+  --color-text-muted: #475569;
+
+  /* Semantic accent text vs primary solid fills */
+  --color-accent-text: #1d4ed8;
+  --color-primary-bg: #2563eb;
+  --color-primary-bg-hover: #1d4ed8;
+  --color-on-primary: #ffffff;
+
+  /* Tints & borders */
+  --color-accent-tint-subtle: rgba(37, 99, 235, 0.07);
+  --color-accent-tint: rgba(37, 99, 235, 0.08);
+  --color-accent-tint-hover: rgba(37, 99, 235, 0.16);
+  --color-accent-glow: rgba(37, 99, 235, 0.12);
+  --color-accent-border: rgba(37, 99, 235, 0.2);
+  --color-accent-border-strong: rgba(37, 99, 235, 0.25);
+
+  /* Switch track */
+  --color-switch-track: #cbd5e1;
+  --color-switch-track-checked: #2563eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Surfaces */
+    --color-bg-page: #0b0f19;
+    --color-bg-popup: #0f172a;
+    --color-surface-card: #131b2e;
+    --color-surface-section: #1e293b;
+    --color-surface-control: #0f172a;
+    --color-surface-selected: #334155;
+    --color-surface-input: #0f172a;
+    --color-swatch-ring-gap: #0f172a;
+
+    /* Borders */
+    --color-border: #1e293b;
+    --color-border-strong: #334155;
+
+    /* Text */
+    --color-text-primary: #f8fafc;
+    --color-text-secondary: #e2e8f0;
+    --color-text-muted: #94a3b8;
+
+    /* Semantic accent text vs primary solid fills */
+    --color-accent-text: #60a5fa;
+    --color-primary-bg: #2563eb;
+    --color-primary-bg-hover: #1d4ed8;
+    --color-on-primary: #ffffff;
+
+    /* Tints & borders */
+    --color-accent-tint-subtle: rgba(59, 130, 246, 0.14);
+    --color-accent-tint: rgba(59, 130, 246, 0.14);
+    --color-accent-tint-hover: rgba(59, 130, 246, 0.22);
+    --color-accent-glow: rgba(59, 130, 246, 0.18);
+    --color-accent-border: rgba(59, 130, 246, 0.3);
+    --color-accent-border-strong: rgba(59, 130, 246, 0.35);
+
+    /* Switch track */
+    --color-switch-track: #475569;
+    --color-switch-track-checked: #3b82f6;
+  }
+}
