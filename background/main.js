@@ -1190,6 +1190,7 @@ function getDefaultSwitcherSelectedIndex(items, currentTabId) {
 
 const keyObserverInjectedTabIds = new Set();
 const keyObserverInFlightByTabId = new Map();
+const panelInjectedTabIds = new Set();
 
 function raceWithTimeout(promise, timeoutMs) {
   return new Promise((resolve) => {
@@ -2045,6 +2046,29 @@ function blindSwitchToNextMostRecentTab(tab, source) {
   });
 }
 
+function queryTabZoomFactor(tabId) {
+  return new Promise((resolve) => {
+    if (typeof tabId !== 'number' || !chrome || !chrome.tabs || typeof chrome.tabs.getZoom !== 'function') {
+      resolve(1);
+      return;
+    }
+    try {
+      chrome.tabs.getZoom(tabId, (zoomFactor) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(1);
+          return;
+        }
+        const zoom = Number.isFinite(Number(zoomFactor)) && Number(zoomFactor) > 0
+          ? Number(zoomFactor)
+          : 1;
+        resolve(zoom);
+      });
+    } catch (error) {
+      resolve(1);
+    }
+  });
+}
+
 function injectTabSwitcherOnTab(hostTab, items, context) {
   const finishOpen = (ok, reason) => {
     if (context && typeof context.onOpenComplete === 'function') {
@@ -2102,6 +2126,7 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
         finishOpen(false, errorMessage);
         return;
       }
+      panelInjectedTabIds.add(hostTab.id);
       chrome.scripting.executeScript({
         target: { tabId: hostTab.id },
         func: (switcherContextArg) => {
@@ -2132,7 +2157,10 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
   };
   const runSwitcherScript = (tabZoomFactor) => {
     const switcherContext = buildSwitcherContext(tabZoomFactor);
-    if (!chrome || !chrome.tabs || typeof chrome.tabs.sendMessage !== 'function') {
+    if (!panelInjectedTabIds.has(hostTab.id) ||
+        !chrome ||
+        !chrome.tabs ||
+        typeof chrome.tabs.sendMessage !== 'function') {
       runDynamicSwitcherScript(switcherContext);
       return;
     }
@@ -2145,18 +2173,27 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
           response &&
           response.ok === true;
         if (!didOpen) {
+          panelInjectedTabIds.delete(hostTab.id);
           runDynamicSwitcherScript(switcherContext);
           return;
         }
+        panelInjectedTabIds.add(hostTab.id);
         finishOpen(true, 'runtime-message');
       });
     } catch (error) {
+      panelInjectedTabIds.delete(hostTab.id);
       runDynamicSwitcherScript(switcherContext);
     }
   };
+  const prefetchedZoom = context ? Number(context.tabZoomFactor) : NaN;
+  if (Number.isFinite(prefetchedZoom) && prefetchedZoom > 0) {
+    runSwitcherScript(prefetchedZoom);
+    return;
+  }
   if (chrome.tabs && typeof chrome.tabs.getZoom === 'function') {
     chrome.tabs.getZoom(hostTab.id, (zoomFactor) => {
-      const zoom = Number.isFinite(Number(zoomFactor)) && Number(zoomFactor) > 0
+      const zoom = !(chrome.runtime && chrome.runtime.lastError) &&
+        Number.isFinite(Number(zoomFactor)) && Number(zoomFactor) > 0
         ? Number(zoomFactor)
         : 1;
       runSwitcherScript(zoom);
@@ -2199,7 +2236,7 @@ async function flushDeferredHostClose(sender, deferredCloseId, excludeTabId, fal
   }
 }
 
-function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
+function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
   const observedAt = Number(commandObservedAt);
   const commandStartedAt = Number.isFinite(observedAt) && observedAt > 0
     ? observedAt
@@ -2214,6 +2251,9 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
     return;
   }
   const shortcutObserverReady = prepareShortcutKeyObserver(tab);
+  const activeTabZoomReady = (canHostSwitcherSurface(tab) && !isTabSwitcherExtensionPageMessageTarget(tab))
+    ? queryTabZoomFactor(tab.id)
+    : Promise.resolve(null);
   clearScheduledSwitcherThumbnailCapture(tab.id);
   advanceExistingTabSwitcherOnTab(tab, source, (didAdvance) => {
     if (didAdvance) {
@@ -2266,14 +2306,18 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
     let didTryBorrowedFallback = false;
     const finishOpeningGuard = sessionCoordinator.createOpeningFinisher(opening);
 
-    const startupStateReady = ensureTabSwitcherStateLoaded().catch(() => {});
-    const settingsReady = ensureSwitcherSettingsLoaded().catch(() => {});
-    const shortcutReady = new Promise((resolve) => {
-      getConfiguredTabSwitcherShortcut(resolve);
-    });
-    const tabQueryReady = queryAllTabs();
+    const startupStateReady = (prefetched && prefetched.startupStateReady) ||
+      ensureTabSwitcherStateLoaded().catch(() => {});
+    const settingsReady = (prefetched && prefetched.settingsReady) ||
+      ensureSwitcherSettingsLoaded().catch(() => {});
+    const shortcutReady = (prefetched && prefetched.shortcutReady) ||
+      new Promise((resolve) => {
+        getConfiguredTabSwitcherShortcut(resolve);
+      });
+    const tabQueryReady = (prefetched && prefetched.tabQueryReady) ||
+      queryAllTabs();
 
-    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady]).then((results) => {
+    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady, activeTabZoomReady]).then((results) => {
       if (!tabSwitcherEnabledCache) {
         sessionCoordinator.clearHostForWindow(tab.windowId);
         finishOpeningGuard();
@@ -2283,6 +2327,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
       const shortcut = typeof results[2] === 'string' && results[2]
         ? results[2]
         : FALLBACK_TAB_SWITCHER_SHORTCUT;
+      const prefetchedActiveTabZoom = Number(results[5]);
       if (tabQuery.error) {
         finishOpeningGuard();
         return;
@@ -2378,12 +2423,18 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt) {
 
       const injectOnHost = (hostTab, isBorrowedHost) => {
         sessionCoordinator.clearDeferredHostClose(hostTab.id);
+        const hasPrefetchedZoom = !isBorrowedHost &&
+          hostTab &&
+          hostTab.id === tab.id &&
+          Number.isFinite(prefetchedActiveTabZoom) &&
+          prefetchedActiveTabZoom > 0;
         injectTabSwitcherOnTab(hostTab, items, {
           currentTabId: activeTab.id,
           selectedIndex,
           shortcut,
           source,
           isBorrowedHost: Boolean(isBorrowedHost),
+          tabZoomFactor: hasPrefetchedZoom ? prefetchedActiveTabZoom : null,
           onOpenComplete: handleOpenComplete
         });
       };
@@ -2530,6 +2581,14 @@ chrome.commands.onCommand.addListener(function(command) {
   }
   const commandObservedAt = Date.now();
   const source = 'commands-tab-switcher';
+  const prefetched = {
+    startupStateReady: ensureTabSwitcherStateLoaded().catch(() => {}),
+    settingsReady: ensureSwitcherSettingsLoaded().catch(() => {}),
+    shortcutReady: new Promise((resolve) => {
+      getConfiguredTabSwitcherShortcut(resolve);
+    }),
+    tabQueryReady: queryAllTabs()
+  };
   chrome.tabs.query({ active: true, currentWindow: true }, function(activeTabs) {
     const tab = activeTabs && activeTabs[0] ? activeTabs[0] : null;
     appendDebugLog('command', `Shortcut triggered: ${command}`, {
@@ -2538,7 +2597,7 @@ chrome.commands.onCommand.addListener(function(command) {
       hostname: QuickSwitchDebugLogs.getHostname(tab && tab.url),
       incognito: Boolean(tab && tab.incognito)
     });
-    triggerTabSwitcherForTab(tab, source, commandObservedAt);
+    triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched);
   });
 });
 
@@ -2813,6 +2872,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     closingSwitcherPopupTabIds.delete(tabId);
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
+    panelInjectedTabIds.delete(tabId);
     tabCaptureGenerationByTabId.delete(tabId);
     keyObserverInFlightByTabId.delete(tabId);
     extensionPagePortWaitersByTabId.delete(tabId);
@@ -2838,6 +2898,7 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     }
     if (changeInfo.status === 'loading') {
       keyObserverInjectedTabIds.delete(tabId);
+      panelInjectedTabIds.delete(tabId);
     }
     if (typeof changeInfo.url === 'string') {
       clearSwitcherThumbnailPriority(tabId);

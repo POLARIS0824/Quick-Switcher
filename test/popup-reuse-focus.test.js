@@ -101,6 +101,7 @@ function createPopupScenario(t, { discovered = false, focusFailure, createFailur
     }
   });
   h.connectExtensionPagePort(POPUP_TAB, handlePopup(POPUP_TAB.id, popup));
+  h.run(`panelInjectedTabIds.add(${DESTINATION.id})`);
 
   return {
     h, popup, borrowed, popupOpens, closedWindows,
