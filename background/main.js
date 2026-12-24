@@ -789,6 +789,14 @@ function updateTabSwitcherThumbnailInPage(update, hostId) {
   return host._quickswitchTabSwitcherUpdateThumbnail(update) || { ok: true };
 }
 
+function updateTabSwitcherFaviconsInPage(payload, hostId) {
+  const host = document.getElementById(hostId);
+  if (!host || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
+    return { ok: false, reason: 'tab_switcher_host_missing' };
+  }
+  return host._quickswitchTabSwitcherUpdateFavicons(payload) || { ok: true };
+}
+
 function commitOpenTabSwitcherFromShortcutReleaseInPage(hostId) {
   const host = document.getElementById(hostId);
   if (!host || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
@@ -1012,7 +1020,8 @@ function postTabSwitcherFaviconUpdates(tab, updates, sessionId) {
     updates
   };
   return sendTabSwitcherHostMessage(tab, payload, {
-    allowScriptFallback: false,
+    scriptFunc: updateTabSwitcherFaviconsInPage,
+    scriptArgs: [payload, TAB_SWITCHER_HOST_ID],
     fallbackValue: false
   });
 }
@@ -1114,10 +1123,13 @@ function removeRecentSwitcherTab(tabId) {
 
 const FAVICON_CACHE_MAX_ENTRIES = 128;
 const FAVICON_FETCH_TIMEOUT_MS = 120;
+const FAVICON_REMOTE_FETCH_TIMEOUT_MS = 3000;
 const FAVICON_MAX_BYTES = 256 * 1024;
 const OWN_EXTENSION_ICON_CACHE_KEY = '__quickswitch_own_extension_icon__';
+const DEFAULT_FAVICON_PROBE_PAGE_URL = 'https://quickswitch-default-favicon-probe.invalid/';
 const faviconDataUrlCache = new Map();
 const faviconFetchInFlight = new Map();
+let defaultServiceFaviconDataUrlPromise = null;
 
 function getOwnFaviconServiceUrl(pageUrl) {
   const resolved = String(pageUrl || '').trim();
@@ -1133,6 +1145,25 @@ function getOwnFaviconServiceUrl(pageUrl) {
     return '';
   }
   return `${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(resolved)}&size=32`;
+}
+
+function getRemoteFaviconFallbackUrl(tab) {
+  if (!tab || tab.incognito === true || typeof tab.favIconUrl !== 'string') {
+    return '';
+  }
+  const raw = tab.favIconUrl.trim();
+  if (!raw || raw.startsWith('data:image/')) {
+    return '';
+  }
+  try {
+    const protocol = String(new URL(raw).protocol || '').toLowerCase();
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return '';
+    }
+    return raw;
+  } catch (error) {
+    return '';
+  }
 }
 
 function getCachedFaviconDataUrl(cacheKey) {
@@ -1179,35 +1210,139 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function fetchFaviconAsDataUrl(url) {
-  if (!url || typeof fetch !== 'function') {
+function sniffFaviconMimeType(bytes, rawContentType) {
+  if (!bytes || !bytes.length) {
     return '';
   }
+  if (rawContentType && rawContentType.startsWith('image/')) {
+    return rawContentType;
+  }
+  const isGenericOrEmptyType = !rawContentType ||
+    rawContentType === 'application/octet-stream' ||
+    rawContentType === 'binary/octet-stream' ||
+    rawContentType === 'text/xml' ||
+    rawContentType === 'application/xml';
+  if (!isGenericOrEmptyType) {
+    return '';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  // ICO: 00 00 01 00
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+    return 'image/x-icon';
+  }
+  // GIF: 47 49 46 38
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  // JPEG: FF D8 FF
+  if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+    return 'image/jpeg';
+  }
+  // WebP: RIFF....WEBP
+  if (bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'image/webp';
+  }
+  // Inspect ASCII prefix for SVG or HTML/text error bodies.
+  const probeLen = Math.min(bytes.length, 512);
+  let textPrefix = '';
+  for (let i = 0; i < probeLen; i += 1) {
+    textPrefix += String.fromCharCode(bytes[i]);
+  }
+  const trimmed = textPrefix.replace(/^\uFEFF|^\xEF\xBB\xBF/, '').trimStart().toLowerCase();
+  if (trimmed.startsWith('<svg') || (trimmed.startsWith('<?xml') && trimmed.includes('<svg'))) {
+    return 'image/svg+xml';
+  }
+  if (rawContentType === 'text/xml' || rawContentType === 'application/xml') {
+    return '';
+  }
+  if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<body')) {
+    return '';
+  }
+  return 'image/png';
+}
+
+async function fetchFaviconResult(url, options) {
+  if (!url || typeof fetch !== 'function') {
+    return { dataUrl: '', rawContentType: '' };
+  }
+  const opts = options && typeof options === 'object' ? options : null;
+  let controller = null;
+  let timer = null;
   try {
-    const response = await fetch(url);
+    let fetchOptions;
+    if (opts && opts.remote === true) {
+      fetchOptions = { credentials: 'omit' };
+      if (typeof AbortController === 'function') {
+        controller = new AbortController();
+        fetchOptions.signal = controller.signal;
+        const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? opts.timeoutMs
+          : FAVICON_REMOTE_FETCH_TIMEOUT_MS;
+        timer = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch (abortError) {
+            // Ignore abort errors.
+          }
+        }, timeoutMs);
+      }
+    }
+    const response = fetchOptions ? await fetch(url, fetchOptions) : await fetch(url);
     if (!response || !response.ok || typeof response.arrayBuffer !== 'function') {
-      return '';
+      return { dataUrl: '', rawContentType: '' };
     }
     const rawContentType = response.headers && typeof response.headers.get === 'function'
       ? String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
       : '';
-    if (rawContentType && !rawContentType.startsWith('image/') && rawContentType !== 'application/octet-stream') {
-      return '';
-    }
     const buffer = await response.arrayBuffer();
+    if (!buffer || !buffer.byteLength || buffer.byteLength > FAVICON_MAX_BYTES) {
+      return { dataUrl: '', rawContentType };
+    }
+    const bytes = new Uint8Array(buffer);
+    const mimeType = sniffFaviconMimeType(bytes, rawContentType);
+    if (!mimeType) {
+      return { dataUrl: '', rawContentType };
+    }
     const base64 = arrayBufferToBase64(buffer);
     if (!base64) {
-      return '';
+      return { dataUrl: '', rawContentType };
     }
-    const mimeType = rawContentType.startsWith('image/') ? rawContentType : 'image/png';
-    return `data:${mimeType};base64,${base64}`;
+    return {
+      dataUrl: `data:${mimeType};base64,${base64}`,
+      rawContentType
+    };
   } catch (error) {
-    return '';
+    return { dataUrl: '', rawContentType: '' };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 }
 
-function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl) {
-  if (!cacheKey || !fetchUrl) {
+async function fetchFaviconAsDataUrl(url, options) {
+  const result = await fetchFaviconResult(url, options);
+  return result.dataUrl;
+}
+
+function getDefaultServiceFaviconDataUrl() {
+  if (!defaultServiceFaviconDataUrlPromise) {
+    const probeUrl = getOwnFaviconServiceUrl(DEFAULT_FAVICON_PROBE_PAGE_URL);
+    if (!probeUrl) {
+      return Promise.resolve('');
+    }
+    defaultServiceFaviconDataUrlPromise = fetchFaviconAsDataUrl(probeUrl).catch(() => '');
+  }
+  return defaultServiceFaviconDataUrlPromise;
+}
+
+function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
+  if (!cacheKey || (!fetchUrl && !fallbackFetchUrl)) {
     return Promise.resolve('');
   }
   const cached = getCachedFaviconDataUrl(cacheKey);
@@ -1217,13 +1352,31 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl) {
   if (faviconFetchInFlight.has(cacheKey)) {
     return faviconFetchInFlight.get(cacheKey);
   }
-  const pending = fetchFaviconAsDataUrl(fetchUrl)
-    .then((dataUrl) => {
-      if (dataUrl) {
-        setCachedFaviconDataUrl(cacheKey, dataUrl);
+  const resolveDataUrl = async () => {
+    let dataUrl = '';
+    if (fetchUrl) {
+      const primary = await fetchFaviconResult(fetchUrl);
+      dataUrl = primary.dataUrl;
+      // Chrome's _favicon/ service omits Content-Type and returns a generic
+      // default globe PNG (HTTP 200) when a URL is absent from the History DB.
+      // When a remote tab.favIconUrl fallback is available, detect and replace
+      // that generic globe with the tab's real favicon.
+      if (dataUrl && fallbackFetchUrl && !primary.rawContentType && fetchUrl.includes('/_favicon/')) {
+        const defaultGlobe = await getDefaultServiceFaviconDataUrl();
+        if (defaultGlobe && dataUrl === defaultGlobe) {
+          dataUrl = '';
+        }
       }
-      return dataUrl;
-    })
+    }
+    if (!dataUrl && fallbackFetchUrl) {
+      dataUrl = await fetchFaviconAsDataUrl(fallbackFetchUrl, { remote: true });
+    }
+    if (dataUrl) {
+      setCachedFaviconDataUrl(cacheKey, dataUrl);
+    }
+    return dataUrl;
+  };
+  const pending = resolveDataUrl()
     .catch(() => '')
     .finally(() => {
       if (faviconFetchInFlight.get(cacheKey) === pending) {
@@ -1243,18 +1396,21 @@ function getSwitcherFaviconFetchTarget(tab, url) {
     if (chrome && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
       return {
         cacheKey: OWN_EXTENSION_ICON_CACHE_KEY,
-        fetchUrl: chrome.runtime.getURL('assets/icon-32.png')
+        fetchUrl: chrome.runtime.getURL('assets/icon-32.png'),
+        fallbackFetchUrl: ''
       };
     }
     return null;
   }
   const serviceUrl = getOwnFaviconServiceUrl(resolved);
-  if (!serviceUrl) {
+  const fallbackFetchUrl = getRemoteFaviconFallbackUrl(tab);
+  if (!serviceUrl && !fallbackFetchUrl) {
     return null;
   }
   return {
     cacheKey: resolved,
-    fetchUrl: serviceUrl
+    fetchUrl: serviceUrl,
+    fallbackFetchUrl
   };
 }
 
@@ -1286,7 +1442,7 @@ function resolveSwitcherTabFaviconDataUrl(tab, url) {
   if (!target || typeof fetch !== 'function') {
     return Promise.resolve('');
   }
-  return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl);
+  return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl);
 }
 
 async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, options) {
@@ -1315,7 +1471,7 @@ async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, opti
     if (!target) {
       return null;
     }
-    return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl).then((dataUrl) => {
+    return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
       if (dataUrl && dataUrl.startsWith('data:image/')) {
         item.favIconUrl = dataUrl;
       }
@@ -1372,7 +1528,7 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
   );
 
   pendingTargets.forEach(({ item, target }) => {
-    fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl).then((dataUrl) => {
+    fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
       if (cancelled || !dataUrl || !dataUrl.startsWith('data:image/')) {
         return;
       }
@@ -3220,6 +3376,12 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
       clearSwitcherThumbnailPriority(tabId);
       if (tab) {
         updateRecentSwitcherTab(tab);
+      }
+    }
+    if (typeof changeInfo.favIconUrl === 'string' && changeInfo.favIconUrl.trim() && tab && tab.incognito !== true) {
+      const updatedUrl = getResolvedTabUrl(tab);
+      if (updatedUrl) {
+        faviconDataUrlCache.delete(updatedUrl);
       }
     }
     if (tab && tab.active === true && (typeof changeInfo.title === 'string' || typeof changeInfo.favIconUrl === 'string')) {
