@@ -93,6 +93,8 @@ let activeSwitcherPopupOriginWindowId = null;
 let lastSwitcherPopupOriginWindowId = null;
 const preparingSwitcherPopupWindowPromisesByWindowId = new Map();
 let tabSwitcherExtensionPageRequestSeq = 0;
+let panelOpenSessionSeq = 0;
+const activePanelSessionByHostTabId = new Map();
 
 function getResolvedTabUrl(tab) {
   if (!tab || typeof tab !== 'object') {
@@ -1000,6 +1002,21 @@ function postTabSwitcherThumbnailUpdate(tab, update) {
   });
 }
 
+function postTabSwitcherFaviconUpdates(tab, updates, sessionId) {
+  if (!tab || typeof tab.id !== 'number' || tab.incognito === true || !Array.isArray(updates) || !updates.length) {
+    return Promise.resolve(false);
+  }
+  const payload = {
+    action: 'updateTabSwitcherFavicons',
+    sessionId: typeof sessionId === 'number' ? sessionId : null,
+    updates
+  };
+  return sendTabSwitcherHostMessage(tab, payload, {
+    allowScriptFallback: false,
+    fallbackValue: false
+  });
+}
+
 function commitOpenTabSwitcherFromShortcutReleaseOnTab(tab) {
   return sendTabSwitcherHostMessage(tab, {
     action: 'commitOpenTabSwitcherFromShortcutRelease'
@@ -1310,6 +1327,89 @@ async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, opti
   }
   await raceWithTimeout(Promise.all(tasks), timeoutMs);
   return list;
+}
+
+function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length || isIncognito === true || typeof fetch !== 'function') {
+    return null;
+  }
+  const tabsById = new Map();
+  (Array.isArray(tabList) ? tabList : []).forEach((tab) => {
+    if (tab && typeof tab.id === 'number') {
+      tabsById.set(tab.id, tab);
+    }
+  });
+  const pendingTargets = [];
+  list.forEach((item) => {
+    if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
+      return;
+    }
+    const sourceTab = tabsById.get(item.id) || { id: item.id, url: item.url, incognito: false };
+    if (sourceTab.incognito === true) {
+      return;
+    }
+    const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
+    if (!target) {
+      return;
+    }
+    pendingTargets.push({ item, target });
+  });
+  if (!pendingTargets.length) {
+    return null;
+  }
+
+  let mountedHostTab = null;
+  let cancelled = false;
+  const readyUpdates = [];
+
+  const isSessionActiveForHost = (hostTab) => Boolean(
+    !cancelled &&
+    hostTab &&
+    typeof hostTab.id === 'number' &&
+    hostTab.incognito !== true &&
+    activePanelSessionByHostTabId.get(hostTab.id) === sessionId
+  );
+
+  pendingTargets.forEach(({ item, target }) => {
+    fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl).then((dataUrl) => {
+      if (cancelled || !dataUrl || !dataUrl.startsWith('data:image/')) {
+        return;
+      }
+      const update = {
+        tabId: item.id,
+        url: item.url,
+        favIconUrl: dataUrl
+      };
+      if (mountedHostTab) {
+        if (!isSessionActiveForHost(mountedHostTab)) {
+          return;
+        }
+        postTabSwitcherFaviconUpdates(mountedHostTab, [update], sessionId);
+        return;
+      }
+      readyUpdates.push(update);
+    }).catch(() => {});
+  });
+
+  return {
+    attachHost(hostTab) {
+      if (!isSessionActiveForHost(hostTab)) {
+        readyUpdates.length = 0;
+        return;
+      }
+      mountedHostTab = hostTab;
+      if (readyUpdates.length > 0) {
+        const batch = readyUpdates.splice(0, readyUpdates.length);
+        postTabSwitcherFaviconUpdates(mountedHostTab, batch, sessionId);
+      }
+    },
+    cancel() {
+      cancelled = true;
+      mountedHostTab = null;
+      readyUpdates.length = 0;
+    }
+  };
 }
 
 function normalizeSwitcherTabForPayload(tab, currentTabId) {
@@ -1711,6 +1811,7 @@ function commitOpenTabSwitcherInWindow(windowId, source) {
     }
     return commitOpenTabSwitcherFromShortcutReleaseOnTab(hostTab).then((didCommit) => {
       if (didCommit === true) {
+        activePanelSessionByHostTabId.delete(hostTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(hostTab.id);
         disarmShortcutReleaseObserversForWindows([windowId, hostTab.windowId, ...clearedWinIds]);
       }
@@ -2281,7 +2382,8 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
     panelTheme: panelThemeCache,
     panelAccentRgb: getPanelAccentRgbForPayload(),
     showCloseButton: showCloseButtonCache,
-    uiLanguage: uiLanguageCache
+    uiLanguage: uiLanguageCache,
+    sessionId: context && typeof context.sessionId === 'number' ? context.sessionId : null
   });
   if (isTabSwitcherExtensionPageMessageTarget(hostTab)) {
     postTabSwitcherMessageToExtensionPage(hostTab, {
@@ -2488,6 +2590,8 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
     let didSettleOpening = false;
     let didTryPopupFallback = false;
     let didTryBorrowedFallback = false;
+    let faviconHydration = null;
+    const openSessionId = ++panelOpenSessionSeq;
     const finishOpeningGuard = sessionCoordinator.createOpeningFinisher(opening);
 
     const startupStateReady = (prefetched && prefetched.startupStateReady) ||
@@ -2560,6 +2664,19 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
             }
           }
           sessionCoordinator.recordOpenHost(activeTab.windowId, openingHostTab || { id: openingHostTabId, windowId: activeTab.windowId });
+          const resolvedHostTab = openingHostTab || { id: openingHostTabId, windowId: activeTab.windowId, incognito: Boolean(activeTab.incognito) };
+          if (wasPendingCommit) {
+            if (faviconHydration) {
+              faviconHydration.cancel();
+            }
+          } else {
+            if (typeof resolvedHostTab.id === 'number') {
+              activePanelSessionByHostTabId.set(resolvedHostTab.id, openSessionId);
+            }
+            if (faviconHydration) {
+              faviconHydration.attachHost(resolvedHostTab);
+            }
+          }
           armTabSwitcherShortcutReleaseObservers(
             activeTab,
             shortcut,
@@ -2577,8 +2694,13 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
               : activeTab.windowId;
             commitOpenTabSwitcherInWindow(targetWindowId, 'early-release');
           }
-        } else if (tabSwitcherHostTabIdByWindowId.get(activeTab.windowId) === openingHostTabId) {
-          tabSwitcherHostTabIdByWindowId.delete(activeTab.windowId);
+        } else {
+          if (faviconHydration) {
+            faviconHydration.cancel();
+          }
+          if (tabSwitcherHostTabIdByWindowId.get(activeTab.windowId) === openingHostTabId) {
+            tabSwitcherHostTabIdByWindowId.delete(activeTab.windowId);
+          }
         }
       };
 
@@ -2603,7 +2725,10 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
         return;
       }
 
-      await resolveFaviconsForSwitcherItems(items, tabList, activeTab.incognito);
+      // Kick off cold favicon fetches asynchronously in the background so panel
+      // open never blocks on _favicon/ or icon reads. Cached data URIs are
+      // already attached synchronously by getRecentTabsForSwitcher().
+      faviconHydration = createAsyncFaviconHydration(items, tabList, activeTab.incognito, openSessionId);
 
       const selectedIndex = getDefaultSwitcherSelectedIndex(items, activeTab.id);
 
@@ -2621,6 +2746,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
           source,
           isBorrowedHost: Boolean(isBorrowedHost),
           tabZoomFactor: hasPrefetchedZoom ? prefetchedActiveTabZoom : null,
+          sessionId: openSessionId,
           onOpenComplete: handleOpenComplete
         });
       };
@@ -2863,6 +2989,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, request.windowId, ...clearedWinIds]);
       }
       if (senderTab && typeof senderTab.id === 'number') {
+        activePanelSessionByHostTabId.delete(senderTab.id);
         sessionCoordinator.consumeBorrowedOrigin(senderTab.id);
       }
       appendDebugLog('switch', 'Switch to tab requested', {
@@ -2941,6 +3068,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       const closeReason = typeof request.closeReason === 'string' ? request.closeReason : '';
       let borrowedOrigin = null;
       if (senderTab && typeof senderTab.id === 'number') {
+        activePanelSessionByHostTabId.delete(senderTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(senderTab.id);
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, ...clearedWinIds]);
         borrowedOrigin = sessionCoordinator.consumeBorrowedOrigin(senderTab.id);
@@ -3059,6 +3187,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
     panelInjectedTabIds.delete(tabId);
+    activePanelSessionByHostTabId.delete(tabId);
     tabCaptureGenerationByTabId.delete(tabId);
     keyObserverInFlightByTabId.delete(tabId);
     extensionPagePortWaitersByTabId.delete(tabId);
@@ -3085,6 +3214,7 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     if (changeInfo.status === 'loading') {
       keyObserverInjectedTabIds.delete(tabId);
       panelInjectedTabIds.delete(tabId);
+      activePanelSessionByHostTabId.delete(tabId);
     }
     if (typeof changeInfo.url === 'string') {
       clearSwitcherThumbnailPriority(tabId);

@@ -384,6 +384,14 @@
     return host._quickswitchTabSwitcherUpdateThumbnail(request) || { ok: true };
   }
 
+  function updateOpenSwitcherFaviconsFromMessage(request) {
+    const host = document.getElementById(HOST_ID);
+    if (!host || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
+      return { ok: false, reason: 'tab_switcher_host_missing' };
+    }
+    return host._quickswitchTabSwitcherUpdateFavicons(request) || { ok: true };
+  }
+
   function advanceOpenSwitcherFromMessage(request) {
     const host = document.getElementById(HOST_ID);
     if (!host || (host.dataset && host.dataset.closing === 'true') || typeof host._quickswitchTabSwitcherAdvance !== 'function') {
@@ -429,6 +437,7 @@
     if (!request) return null;
     switch (request.action) {
       case 'updateTabSwitcherThumbnail': return updateOpenSwitcherThumbnailFromMessage(request);
+      case 'updateTabSwitcherFavicons': return updateOpenSwitcherFaviconsFromMessage(request);
       case 'advanceOpenTabSwitcherFromCommand': return advanceOpenSwitcherFromMessage(request);
       case 'commitOpenTabSwitcherFromShortcutRelease': return commitOpenSwitcherFromShortcutReleaseMessage();
       case 'openTabSwitcherFromCommand': return openSwitcherFromMessage(request);
@@ -1843,6 +1852,62 @@
         });
         return { ok: true };
       },
+      updateFavicons(request) {
+        if (destroyed) {
+          return { ok: false, reason: 'panel-destroyed' };
+        }
+        const rawUpdates = request && Array.isArray(request.updates)
+          ? request.updates
+          : (request && typeof request === 'object' ? [request] : []);
+        if (!rawUpdates.length) {
+          return { ok: true, updatedCount: 0 };
+        }
+        const cards = getButtons();
+        let updatedCount = 0;
+        rawUpdates.forEach((update) => {
+          const tabId = Number(update && update.tabId);
+          if (!Number.isInteger(tabId)) {
+            return;
+          }
+          const favIconUrl = String((update && update.favIconUrl) || '');
+          if (!isImageDataUrl(favIconUrl)) {
+            return;
+          }
+          const index = tabs.findIndex((tab) => tab && tab.id === tabId);
+          if (index < 0) {
+            return;
+          }
+          const tab = tabs[index];
+          const updateUrl = String((update && update.url) || '');
+          if (updateUrl && tab.url && updateUrl !== tab.url) {
+            return;
+          }
+          if (tab.favIconUrl === favIconUrl) {
+            return;
+          }
+          tabs[index] = {
+            ...tab,
+            favIconUrl
+          };
+          const cardEl = cards[index] || null;
+          if (cardEl && typeof cardEl.querySelector === 'function') {
+            const titleFavicon = cardEl.querySelector('.x-tab-switcher-title-favicon');
+            const fallbackFavicon = cardEl.querySelector('.x-tab-switcher-favicon');
+            [titleFavicon, fallbackFavicon].forEach((img) => {
+              if (!img) {
+                return;
+              }
+              if (img.dataset) {
+                delete img.dataset.broken;
+                img.dataset.faviconFallbackStage = '0';
+              }
+              img.src = favIconUrl;
+            });
+          }
+          updatedCount += 1;
+        });
+        return { ok: true, updatedCount };
+      },
       destroy() {
         if (destroyed) {
           return;
@@ -1977,6 +2042,7 @@
     style.textContent = buildStyles();
     shadow.appendChild(style);
 
+    const panelSessionId = typeof context.sessionId === 'number' ? context.sessionId : null;
     let didRequestSwitch = false;
     let deferredCloseId = null;
     let didStartClosing = false;
@@ -2343,6 +2409,18 @@
         return { ok: false, reason: 'panel-closing' };
       }
       return tabSwitcherView.updateThumbnail(update);
+    };
+    host._quickswitchTabSwitcherUpdateFavicons = function(request) {
+      if (didStartClosing || (host.dataset && host.dataset.closing === 'true')) {
+        return { ok: false, reason: 'panel-closing' };
+      }
+      if (request &&
+          typeof request.sessionId === 'number' &&
+          panelSessionId !== null &&
+          request.sessionId !== panelSessionId) {
+        return { ok: false, reason: 'session-mismatch' };
+      }
+      return tabSwitcherView.updateFavicons(request);
     };
 
     function handleExternalAdvance(event) {
