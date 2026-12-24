@@ -186,6 +186,12 @@ test('[High #3 & #4] popup Port routing on empty URL, SW-restart discovery, dyin
         removedPopupWindows.push(windowId);
         if (cb) cb();
       };
+      chrome.scripting.executeScript = (opts, cb) => {
+        if (opts && opts.target && opts.target.tabId === 10 && typeof opts.func === 'function') {
+          normalTabOpened += 1;
+        }
+        cb([{ result: { ok: true } }]);
+      };
       chrome.tabs.sendMessage = (id, req, cb) => {
         if (id === 10 && req.action === 'openTabSwitcherFromCommand') {
           normalTabOpened += 1;

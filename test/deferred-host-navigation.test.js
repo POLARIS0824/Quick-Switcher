@@ -307,6 +307,7 @@ test('a host close clicked before the open acknowledgement still takes effect', 
     }
   };
   await worker.flush();
+  worker.run('panelInjectedTabIds.add(10)');
   worker.chrome.commands.onCommand.emit('show-tab-switcher');
   await worker.flush();
   assert.equal(typeof acknowledgeOpen, 'function');
