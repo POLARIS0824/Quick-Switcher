@@ -86,6 +86,84 @@ test('host discovery waits for all negative or timed-out candidates', async () =
   await h.tick(1);
   assert.equal(await pending, null);
 });
+test('host discovery in a large window skips executeScript and bounds sendMessage fan-out', async () => {
+  const tabs = Array.from({ length: 60 }, (_, index) => ({
+    id: index + 1,
+    windowId: 1,
+    active: index === 0,
+    status: 'complete',
+    url: `https://example.com/tab-${index + 1}`
+  }));
+  const probedTabIds = [];
+  const h = createBackgroundHarness({
+    tabs,
+    configure(chrome) {
+      chrome.tabs.sendMessage = (id, request, cb) => {
+        if (request.action === 'getOpenTabSwitcherState') {
+          probedTabIds.push(id);
+          if (id === 1) {
+            cb({ ok: true, open: true });
+            return;
+          }
+          chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+          cb();
+          chrome.runtime.lastError = null;
+          return;
+        }
+        cb({ ok: true, open: false });
+      };
+    }
+  });
+  await h.flush();
+  const host = await h.run('findOpenTabSwitcherHostInWindow(1)');
+  assert.equal(host && host.id, 1);
+  assert.equal(h.calls.injections.length, 0);
+  assert.ok(probedTabIds.length <= 4, `expected <= 4 probes, got ${probedTabIds.length}`);
+});
+test('bounded host discovery continues past a hanging active tab without script injection', async () => {
+  const tabs = Array.from({ length: 12 }, (_, index) => ({
+    id: index + 1,
+    windowId: 1,
+    active: index === 0,
+    status: 'complete',
+    url: `https://example.com/tab-${index + 1}`
+  }));
+  let lateActiveCallback;
+  const probedTabIds = [];
+  const h = createBackgroundHarness({
+    tabs,
+    configure(chrome) {
+      chrome.tabs.sendMessage = (id, request, cb) => {
+        if (request.action === 'getOpenTabSwitcherState') {
+          probedTabIds.push(id);
+          if (id === 1) {
+            lateActiveCallback = cb;
+            return;
+          }
+          if (id === 6) {
+            cb({ ok: true, open: true });
+            return;
+          }
+          chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+          cb();
+          chrome.runtime.lastError = null;
+          return;
+        }
+        cb({ ok: true, open: false });
+      };
+    }
+  });
+  await h.flush();
+  let found;
+  const pending = h.run('findOpenTabSwitcherHostInWindow(1)').then((tab) => { found = tab; return tab; });
+  await h.flush();
+  assert.equal(found && found.id, 6);
+  assert.equal(h.calls.injections.length, 0);
+  assert.ok(probedTabIds.length < tabs.length, `expected discovery to stop early, probed ${probedTabIds.length}/${tabs.length}`);
+  lateActiveCallback({ ok: true, open: true });
+  await h.tick(400);
+  assert.equal((await pending).id, 6);
+});
 test('SPA URL updates debounce to one capture for the latest URL', async () => {
   const h = createBackgroundHarness({ tabs: [active] });
   await h.flush();

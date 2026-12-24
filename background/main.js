@@ -51,6 +51,7 @@ const PANEL_FILES = ['shared/shortcut.js', 'content/capture-guard.js', 'content/
 const TAB_SWITCHER_LIMIT = SETTINGS_SCHEMA.DEFAULTS.panelTabCount;
 const TAB_SWITCHER_OPENING_GUARD_MS = 2000;
 const TAB_SWITCHER_HOST_STATE_TIMEOUT_MS = 400;
+const TAB_SWITCHER_HOST_DISCOVERY_CONCURRENCY = 4;
 const TAB_SWITCHER_THUMBNAIL_LIMIT = SETTINGS_SCHEMA.DEFAULTS.thumbnailLimit;
 const TAB_SWITCHER_THUMBNAIL_TTL_MS = SETTINGS_SCHEMA.DEFAULTS.thumbnailTtlHours * 60 * 60 * 1000;
 
@@ -895,6 +896,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
   const fallbackValue = Object.prototype.hasOwnProperty.call(options, 'fallbackValue')
     ? options.fallbackValue
     : false;
+  const allowScriptFallback = options.allowScriptFallback !== false;
   if (typeof tabId !== 'number' || !payload || typeof payload !== 'object') {
     return Promise.resolve(fallbackValue);
   }
@@ -915,15 +917,17 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
       });
     });
   }
-  const runScriptFallback = () => runTabSwitcherHostScript(
-    tabId,
-    options.scriptFunc,
-    options.scriptArgs,
-    options.normalizeScriptResults,
-    fallbackValue
-  );
+  const runScriptFallback = () => (allowScriptFallback
+    ? runTabSwitcherHostScript(
+      tabId,
+      options.scriptFunc,
+      options.scriptArgs,
+      options.normalizeScriptResults,
+      fallbackValue
+    )
+    : Promise.resolve(fallbackValue));
   if (!chrome || !chrome.tabs || typeof chrome.tabs.sendMessage !== 'function') {
-    return runScriptFallback();
+    return allowScriptFallback ? runScriptFallback() : Promise.resolve(fallbackValue);
   }
   return new Promise((resolve) => {
     try {
@@ -935,9 +939,17 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
             return;
           }
         }
+        if (!allowScriptFallback) {
+          resolve(fallbackValue);
+          return;
+        }
         runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
       });
     } catch (error) {
+      if (!allowScriptFallback) {
+        resolve(fallbackValue);
+        return;
+      }
       runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
     }
   });
@@ -958,7 +970,8 @@ function setTabSwitcherCaptureVisibility(tab, hidden, captureToken, skipIfOpen) 
   });
 }
 
-function getOpenTabSwitcherState(tab) {
+function getOpenTabSwitcherState(tab, optionsArg) {
+  const options = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
   const payload = {
     action: 'getOpenTabSwitcherState'
   };
@@ -967,7 +980,8 @@ function getOpenTabSwitcherState(tab) {
     scriptArgs: [TAB_SWITCHER_HOST_ID],
     normalizeResponse: normalizeOpenTabSwitcherStateResponse,
     normalizeScriptResults: normalizeOpenTabSwitcherStateScriptResults,
-    fallbackValue: getFailedOpenTabSwitcherState()
+    fallbackValue: getFailedOpenTabSwitcherState(),
+    allowScriptFallback: options.allowScriptFallback !== false
   });
 }
 
@@ -1388,7 +1402,7 @@ function findOpenTabSwitcherHostInWindow(windowId) {
       resolve({ tab, open: open === true });
     };
     const timer = setTimeout(() => finish(false), TAB_SWITCHER_HOST_STATE_TIMEOUT_MS);
-    getOpenTabSwitcherState(tab)
+    getOpenTabSwitcherState(tab, { allowScriptFallback: false })
       .then((state) => finish(Boolean(state && state.open === true)))
       .catch(() => finish(false));
   });
@@ -1418,16 +1432,37 @@ function findOpenTabSwitcherHostInWindow(windowId) {
             const rightPriority = right.id === knownHostTabId ? 2 : Number(right.active === true || isSwitcherPopupHostTab(right));
             return rightPriority - leftPriority;
           });
-        let remaining = candidates.length;
+        if (!candidates.length) {
+          resolve(null);
+          return;
+        }
+        let nextIndex = 0;
+        let inFlight = 0;
         let settled = false;
-        if (!remaining) { resolve(null); return; }
-        candidates.forEach(candidate => {
-          readStateWithTimeout(candidate).then(state => {
-            if (settled) return;
-            if (state.open) { settled = true; resolve(state.tab); return; }
-            if (--remaining === 0) { settled = true; resolve(null); }
-          });
-        });
+        const launchNext = () => {
+          while (!settled && inFlight < TAB_SWITCHER_HOST_DISCOVERY_CONCURRENCY && nextIndex < candidates.length) {
+            const candidate = candidates[nextIndex++];
+            inFlight++;
+            readStateWithTimeout(candidate).then((state) => {
+              inFlight--;
+              if (settled) {
+                return;
+              }
+              if (state.open) {
+                settled = true;
+                resolve(state.tab);
+                return;
+              }
+              if (nextIndex < candidates.length) {
+                launchNext();
+              } else if (inFlight === 0) {
+                settled = true;
+                resolve(null);
+              }
+            });
+          }
+        };
+        launchNext();
       });
     });
   });
