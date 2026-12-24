@@ -965,6 +965,9 @@
       }
       #${PANEL_ID} .x-tab-switcher-card {
         pointer-events: auto !important;
+      }
+      #${PANEL_ID} .x-tab-switcher-select-btn {
+        pointer-events: auto !important;
         cursor: pointer;
       }
       #${PANEL_ID} .x-tab-switcher-card:not([data-active="true"]):hover {
@@ -999,6 +1002,8 @@
         --x-tab-switcher-thumb-stroke-color: rgba(15, 23, 42, 0.2);
         --x-tab-switcher-title-icon-size: 16px;
         --x-tab-switcher-title-icon-gap: 5px;
+        --x-tab-switcher-focus-ring-inner: #ffffff;
+        --x-tab-switcher-focus-ring-outer: #1d4ed8;
         color-scheme: light;
         position: fixed;
         left: var(--x-tab-switcher-center-left, 50%);
@@ -1038,6 +1043,14 @@
         transition-duration: 110ms;
         transition-timing-function: ease;
       }
+      #${PANEL_ID}:focus-visible {
+        outline: 2px solid var(--x-tab-switcher-focus-ring-outer);
+        outline-offset: 2px;
+        box-shadow:
+          0 0 0 2px var(--x-tab-switcher-focus-ring-inner),
+          0 26px 82px rgba(15, 23, 42, 0.22),
+          0 5px 18px rgba(15, 23, 42, 0.08);
+      }
       .x-tab-switcher-list {
         display: flex;
         flex-wrap: wrap;
@@ -1051,25 +1064,45 @@
         transition: width var(--x-tab-switcher-motion-panel);
       }
       .x-tab-switcher-card {
-        all: unset;
+        position: relative;
         box-sizing: border-box;
         width: var(--x-tab-switcher-card-width);
         min-width: var(--x-tab-switcher-card-width);
         max-width: var(--x-tab-switcher-card-width);
         display: flex;
         flex-direction: column;
-        gap: 7px;
         border-radius: var(--x-tab-switcher-radius-card);
         border: var(--x-tab-switcher-border-card) solid transparent;
-        outline: 0;
         background: transparent;
         padding: var(--x-tab-switcher-padding-card);
         color: #172033;
         box-shadow: none;
         transition: opacity 120ms ease, border-color 140ms ease, background 140ms ease, box-shadow var(--x-tab-switcher-motion-card);
       }
+      .x-tab-switcher-select-btn {
+        all: unset;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        width: 100%;
+        min-width: 0;
+        color: inherit;
+        border-radius: var(--x-tab-switcher-radius-thumb);
+      }
+      #${PANEL_ID} .x-tab-switcher-select-btn:focus-visible {
+        outline: 2px solid var(--x-tab-switcher-focus-ring-outer);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 2px var(--x-tab-switcher-focus-ring-inner);
+      }
       .x-tab-switcher-card[data-closing="true"] {
         opacity: 0.55;
+        pointer-events: none !important;
+      }
+      #${PANEL_ID} .x-tab-switcher-card[data-closing="true"] .x-tab-switcher-select-btn,
+      #${PANEL_ID} .x-tab-switcher-card[data-closing="true"] .x-tab-switcher-close-btn,
+      #${PANEL_ID} .x-tab-switcher-card[data-removing="true"] .x-tab-switcher-select-btn,
+      #${PANEL_ID} .x-tab-switcher-card[data-removing="true"] .x-tab-switcher-close-btn {
         pointer-events: none !important;
       }
       .x-tab-switcher-card[data-active="true"] {
@@ -1131,11 +1164,16 @@
       }
       #${PANEL_ID} .x-tab-switcher-close-btn {
         position: absolute;
-        top: 5px;
-        right: 5px;
+        top: calc(var(--x-tab-switcher-padding-card) + 5px);
+        right: calc(var(--x-tab-switcher-padding-card) + 5px);
         z-index: 5;
-        width: 22px;
-        height: 22px;
+        min-width: 24px;
+        min-height: 24px;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        margin: 0;
+        border: 0;
         border-radius: 50%;
         display: flex;
         align-items: center;
@@ -1148,16 +1186,20 @@
         cursor: pointer !important;
         pointer-events: auto !important;
         opacity: 0;
-        transform: scale(0.85);
         transition: opacity 120ms ease, transform 120ms ease, background-color 100ms ease;
       }
       #${PANEL_ID} .x-tab-switcher-close-btn * {
         pointer-events: none !important;
       }
       #${PANEL_ID} .x-tab-switcher-card:hover .x-tab-switcher-close-btn,
+      #${PANEL_ID} .x-tab-switcher-card:focus-within .x-tab-switcher-close-btn,
       #${PANEL_ID} .x-tab-switcher-close-btn:focus-visible {
         opacity: 1;
-        transform: scale(1);
+      }
+      #${PANEL_ID} .x-tab-switcher-close-btn:focus-visible {
+        outline: 2px solid var(--x-tab-switcher-focus-ring-outer);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 2px var(--x-tab-switcher-focus-ring-inner), 0 1px 4px rgba(0, 0, 0, 0.28);
       }
       #${PANEL_ID} .x-tab-switcher-close-btn:hover {
         background: #ef4444 !important;
@@ -1285,8 +1327,10 @@
           padding: var(--x-tab-switcher-padding-panel);
         }
         .x-tab-switcher-card {
-          gap: 4px;
           padding: var(--x-tab-switcher-padding-card);
+        }
+        .x-tab-switcher-select-btn {
+          gap: 4px;
         }
         .x-tab-switcher-meta {
           gap: 0;
@@ -1301,6 +1345,8 @@
       }
       #${PANEL_ID}[data-theme="dark"] {
         --x-tab-switcher-thumb-stroke-color: rgba(255, 255, 255, 0.24);
+        --x-tab-switcher-focus-ring-inner: #0f172a;
+        --x-tab-switcher-focus-ring-outer: #93c5fd;
         color-scheme: dark;
         color: #f8fafc;
         background:
@@ -1389,6 +1435,9 @@
       }
       img.src = src;
       img.alt = alt || '';
+      if (typeof img.setAttribute === 'function') {
+        img.setAttribute('alt', alt || '');
+      }
       img.decoding = 'async';
       img.loading = 'eager';
       img.referrerPolicy = 'no-referrer';
@@ -1419,17 +1468,13 @@
     }
 
     function createFaviconImage(className, tab) {
-      const alt = options.getMessage('tab_switcher_favicon_alt', 'Site icon');
       const favicon = String(tab.favIconUrl || '');
       return favicon
-        ? createImage(className, favicon, alt, '', false, false, true)
-        : createPlaceholderImage(className, alt);
+        ? createImage(className, favicon, '', '', false, false, true)
+        : createPlaceholderImage(className, '');
     }
 
     function buildThumbChildren(thumbEl, tab, previousThumbnail, entering) {
-      const existingCloseBtn = Array.from(thumbEl.children || []).find(
-        (child) => child && child.className && String(child.className).includes('x-tab-switcher-close-btn')
-      ) || null;
       while (thumbEl.firstChild) {
         thumbEl.removeChild(thumbEl.firstChild);
       }
@@ -1445,8 +1490,52 @@
         fallback.appendChild(createFaviconImage('x-tab-switcher-favicon', tab));
         thumbEl.appendChild(fallback);
       }
-      if (existingCloseBtn) {
-        thumbEl.appendChild(existingCloseBtn);
+    }
+
+    function getSelectButton(card) {
+      if (!card) {
+        return null;
+      }
+      const found = typeof card.querySelector === 'function'
+        ? card.querySelector('.x-tab-switcher-select-btn')
+        : null;
+      if (found) {
+        return found;
+      }
+      return Array.from(card.children || []).find(
+        (child) => child && child.className && String(child.className).includes('x-tab-switcher-select-btn')
+      ) || null;
+    }
+
+    function getCloseButton(card) {
+      if (!card) {
+        return null;
+      }
+      const found = typeof card.querySelector === 'function'
+        ? card.querySelector('.x-tab-switcher-close-btn')
+        : null;
+      if (found) {
+        return found;
+      }
+      return Array.from(card.children || []).find(
+        (child) => child && child.className && String(child.className).includes('x-tab-switcher-close-btn')
+      ) || null;
+    }
+
+    function focusElementSafely(element) {
+      if (!element || typeof element.focus !== 'function') {
+        return false;
+      }
+      try {
+        element.focus({ preventScroll: true });
+        return true;
+      } catch (focusError) {
+        try {
+          element.focus();
+          return true;
+        } catch {
+          return false;
+        }
       }
     }
 
@@ -1457,22 +1546,27 @@
       );
       const url = String(tab.url || '');
       const thumbnailStatus = options.getThumbnailStatus(tab, String(tab.thumbnail || ''));
-      const button = doc.createElement('button');
-      button.type = 'button';
-      button.className = 'x-tab-switcher-card';
-      button.dataset.tabId = String(tab.id);
-      button.dataset.thumbnailStatus = thumbnailStatus;
-      button.dataset.active = index === selectedIndex ? 'true' : 'false';
-      button.setAttribute('role', 'option');
-      button.setAttribute('aria-selected', index === selectedIndex ? 'true' : 'false');
-      button.setAttribute('aria-label', title);
-      button.tabIndex = index === selectedIndex ? 0 : -1;
+      const isActive = index === selectedIndex;
+      const card = doc.createElement('div');
+      card.className = 'x-tab-switcher-card';
+      card.setAttribute('role', 'listitem');
+      card.dataset.tabId = String(tab.id);
+      card.dataset.thumbnailStatus = thumbnailStatus;
+      card.dataset.active = isActive ? 'true' : 'false';
       const accent = options.normalizeAccentCss(tab.accentRgb);
       if (accent) {
-        button.style.setProperty('--x-tab-switcher-card-accent', accent);
+        card.style.setProperty('--x-tab-switcher-card-accent', accent);
+      }
+
+      const selectBtn = doc.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'x-tab-switcher-select-btn';
+      selectBtn.tabIndex = isActive ? 0 : -1;
+      if (isActive) {
+        selectBtn.setAttribute('aria-current', 'true');
       }
       if (typeof options.onCardSelect === 'function') {
-        button.addEventListener('click', (event) => {
+        selectBtn.addEventListener('click', (event) => {
           if (!event || event.isTrusted !== true) {
             return;
           }
@@ -1482,14 +1576,14 @@
           }
           event.stopPropagation();
           const currentButtons = getButtons();
-          const targetIndex = currentButtons.indexOf(button);
+          const targetIndex = currentButtons.indexOf(card);
           if (targetIndex !== -1) {
             options.onCardSelect(targetIndex);
           }
         });
       }
       if (typeof options.onCardClose === 'function') {
-        button.addEventListener('contextmenu', (event) => {
+        selectBtn.addEventListener('contextmenu', (event) => {
           if (!event || event.isTrusted !== true) {
             return;
           }
@@ -1499,7 +1593,7 @@
           }
           event.stopPropagation();
           const currentButtons = getButtons();
-          const targetIndex = currentButtons.indexOf(button);
+          const targetIndex = currentButtons.indexOf(card);
           if (targetIndex !== -1) {
             options.onCardClose(targetIndex);
           }
@@ -1516,15 +1610,33 @@
       }
       buildThumbChildren(thumb, tab, '', false);
 
+      const meta = doc.createElement('div');
+      meta.className = 'x-tab-switcher-meta';
+      const nameRow = doc.createElement('div');
+      nameRow.className = 'x-tab-switcher-name-row';
+      nameRow.appendChild(createFaviconImage('x-tab-switcher-title-favicon', tab));
+      const name = doc.createElement('div');
+      name.className = 'x-tab-switcher-name';
+      name.title = title;
+      name.textContent = title;
+      nameRow.appendChild(name);
+      const hostLabel = doc.createElement('div');
+      hostLabel.className = 'x-tab-switcher-host';
+      hostLabel.textContent = options.getHostLabel(url) || url;
+      meta.appendChild(nameRow);
+      meta.appendChild(hostLabel);
+      selectBtn.appendChild(thumb);
+      selectBtn.appendChild(meta);
+      card.appendChild(selectBtn);
+
       if (options.showCloseButton !== false && typeof options.onCardClose === 'function') {
-        const closeBtn = doc.createElement('span');
+        const closeBtn = doc.createElement('button');
+        closeBtn.type = 'button';
         closeBtn.className = 'x-tab-switcher-close-btn';
-        closeBtn.setAttribute('role', 'button');
-        closeBtn.setAttribute('tabindex', '-1');
         const closeLabel = options.getMessage('tab_switcher_close_tab', 'Close tab');
         closeBtn.setAttribute('aria-label', closeLabel);
         closeBtn.title = closeLabel;
-        closeBtn.innerHTML = '<svg viewBox="0 0 16 16" width="10" height="10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"></line><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"></line></svg>';
+        closeBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16" width="10" height="10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"></line><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"></line></svg>';
         closeBtn.addEventListener('mousedown', (event) => {
           if (!event || event.isTrusted !== true) {
             return;
@@ -1545,32 +1657,15 @@
           }
           event.stopPropagation();
           const currentButtons = getButtons();
-          const targetIndex = currentButtons.indexOf(button);
+          const targetIndex = currentButtons.indexOf(card);
           if (targetIndex !== -1) {
             options.onCardClose(targetIndex);
           }
         });
-        thumb.appendChild(closeBtn);
+        card.appendChild(closeBtn);
       }
 
-      const meta = doc.createElement('div');
-      meta.className = 'x-tab-switcher-meta';
-      const nameRow = doc.createElement('div');
-      nameRow.className = 'x-tab-switcher-name-row';
-      nameRow.appendChild(createFaviconImage('x-tab-switcher-title-favicon', tab));
-      const name = doc.createElement('div');
-      name.className = 'x-tab-switcher-name';
-      name.title = title;
-      name.textContent = title;
-      nameRow.appendChild(name);
-      const hostLabel = doc.createElement('div');
-      hostLabel.className = 'x-tab-switcher-host';
-      hostLabel.textContent = options.getHostLabel(url) || url;
-      meta.appendChild(nameRow);
-      meta.appendChild(hostLabel);
-      button.appendChild(thumb);
-      button.appendChild(meta);
-      return button;
+      return card;
     }
 
     function getButtons() {
@@ -1593,11 +1688,18 @@
     }
 
     function applySelection() {
-      getButtons().forEach((button, index) => {
+      getButtons().forEach((card, index) => {
         const active = index === selectedIndex;
-        button.dataset.active = active ? 'true' : 'false';
-        button.setAttribute('aria-selected', active ? 'true' : 'false');
-        button.tabIndex = active ? 0 : -1;
+        card.dataset.active = active ? 'true' : 'false';
+        const selectBtn = getSelectButton(card);
+        if (selectBtn) {
+          selectBtn.tabIndex = active ? 0 : -1;
+          if (active) {
+            selectBtn.setAttribute('aria-current', 'true');
+          } else {
+            selectBtn.removeAttribute('aria-current');
+          }
+        }
       });
     }
 
@@ -1611,6 +1713,18 @@
       updateSelection(index) {
         selectedIndex = Number(index) || 0;
         applySelection();
+      },
+      focusActiveTarget() {
+        if (destroyed || !panel) {
+          return false;
+        }
+        const cards = getButtons();
+        const activeCard = cards[selectedIndex] || cards[0] || null;
+        const selectBtn = getSelectButton(activeCard);
+        if (selectBtn && focusElementSafely(selectBtn)) {
+          return true;
+        }
+        return focusElementSafely(panel);
       },
       reveal() {
         if (destroyed || !panel) {
@@ -1632,6 +1746,15 @@
           return true;
         }
         targetCard.dataset.removing = 'true';
+        const removingSelectBtn = getSelectButton(targetCard);
+        if (removingSelectBtn) {
+          removingSelectBtn.tabIndex = -1;
+          removingSelectBtn.removeAttribute('aria-current');
+        }
+        const removingCloseBtn = getCloseButton(targetCard);
+        if (removingCloseBtn) {
+          removingCloseBtn.tabIndex = -1;
+        }
         panel.style.setProperty('--x-tab-count', String(Math.max(1, Math.min(5, tabs.length))));
         const removeTimer = win.setTimeout(() => {
           timers.delete(removeTimer);
@@ -1737,12 +1860,14 @@
 
     panel = doc.createElement('div');
     panel.id = options.panelId;
-    panel.setAttribute('role', 'listbox');
+    panel.setAttribute('role', 'region');
     panel.setAttribute('aria-label', options.ariaLabel);
+    panel.tabIndex = -1;
     panel.dataset.visible = 'false';
     panel.style.setProperty('--x-tab-count', String(Math.max(1, Math.min(5, tabs.length))));
     listEl = doc.createElement('div');
     listEl.className = 'x-tab-switcher-list';
+    listEl.setAttribute('role', 'list');
     panel.appendChild(listEl);
     (options.root || doc.body).appendChild(panel);
     renderCards();
@@ -1782,9 +1907,14 @@
     if (hasOpenModalDialog()) {
       return { ok: false, reason: 'page-top-layer-modal' };
     }
-    const previousFocusedFrame = focusedElement &&
-      (focusedElement.tagName === 'IFRAME' || focusedElement.tagName === 'FRAME')
+    const previousFocusedElement = focusedElement &&
+      focusedElement.id !== HOST_ID &&
+      typeof focusedElement.focus === 'function'
       ? focusedElement
+      : null;
+    const previousFocusedFrame = previousFocusedElement &&
+      (previousFocusedElement.tagName === 'IFRAME' || previousFocusedElement.tagName === 'FRAME')
+      ? previousFocusedElement
       : null;
     if (handleExistingSwitcher(context)) {
       return { ok: true, reason: 'already-open' };
@@ -1903,8 +2033,11 @@
     const switcherThemeController = createSwitcherThemeController(panel, themeOverride);
     switcherThemeController.start();
 
-    function renderSelection() {
+    function renderSelection(focusOptions) {
       tabSwitcherView.updateSelection(selectedIndex);
+      if (focusOptions && focusOptions.focus === true) {
+        tabSwitcherView.focusActiveTarget();
+      }
     }
 
     function reportTabVisibleToBackground() {
@@ -1955,17 +2088,17 @@
       }
     }
 
-    function restoreFocusedFrame() {
-      if (!previousFocusedFrame ||
-          previousFocusedFrame.isConnected === false ||
-          typeof previousFocusedFrame.focus !== 'function') {
+    function restorePreviousFocus() {
+      if (!previousFocusedElement ||
+          previousFocusedElement.isConnected === false ||
+          typeof previousFocusedElement.focus !== 'function') {
         return;
       }
       try {
-        previousFocusedFrame.focus({ preventScroll: true });
+        previousFocusedElement.focus({ preventScroll: true });
       } catch (focusError) {
         try {
-          previousFocusedFrame.focus();
+          previousFocusedElement.focus();
         } catch {}
       }
     }
@@ -1987,7 +2120,7 @@
       disarmLocalKeyObserver();
       detachSwitcherEventListeners();
       if (closeReason === 'escape') {
-        restoreFocusedFrame();
+        restorePreviousFocus();
       }
       notifyBackgroundPanelClosed(closeReason);
       if (!panel || !panel.isConnected) {
@@ -2071,7 +2204,7 @@
         return;
       }
       selectedIndex = clampSelectedIndex(selectedIndex + offset, tabs.length);
-      renderSelection();
+      renderSelection({ focus: true });
     }
 
     function selectByRow(direction) {
@@ -2081,7 +2214,7 @@
       const nextIndex = calculateNextRowIndex(selectedIndex, direction, tabs.length, 5);
       if (nextIndex !== selectedIndex) {
         selectedIndex = nextIndex;
-        renderSelection();
+        renderSelection({ focus: true });
       }
     }
 
@@ -2134,7 +2267,7 @@
           close('empty');
           return;
         }
-        renderSelection();
+        renderSelection({ focus: true });
       }
 
       if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== 'function') {
@@ -2273,6 +2406,14 @@
       }
       if (event.key === 'Enter') {
         stopHandledKeyEvent(event);
+        const activeShadowEl = shadow && shadow.activeElement ? shadow.activeElement : null;
+        if (activeShadowEl && activeShadowEl.className && String(activeShadowEl.className).includes('x-tab-switcher-close-btn')) {
+          const targetIndex = tabSwitcherView.buttons.indexOf(activeShadowEl.parentNode);
+          if (targetIndex !== -1) {
+            closeTabAtIndex(targetIndex);
+            return;
+          }
+        }
         switchToSelected();
         return;
       }
@@ -2393,7 +2534,7 @@
     }
     document.addEventListener(TAB_SWITCHER_ADVANCE_EVENT, handleExternalAdvance, true);
 
-    renderSelection();
+    renderSelection({ focus: true });
     reportTabVisibleToBackground();
     return { ok: true };
   };
