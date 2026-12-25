@@ -12,7 +12,9 @@ function createPipeline(options) {
     tracker: opts.tracker || null,
     getResolvedTabUrl: (tab) => (tab && tab.url) || '',
     shouldTrackSwitcherTab: (tab) => Boolean(tab && typeof tab.id === 'number' && tab.url),
-    setTabSwitcherCaptureVisibility: () => Promise.resolve({ ok: true, expiresAt: Date.now() + 2000, hiddenExistingHost: false, captureWasActive: true }),
+    setTabSwitcherCaptureVisibility: typeof opts.setTabSwitcherCaptureVisibility === 'function'
+      ? opts.setTabSwitcherCaptureVisibility
+      : () => Promise.resolve({ ok: true, expiresAt: Date.now() + 2000, hiddenExistingHost: false, captureWasActive: true }),
     getOpenTabSwitcherState: typeof opts.getOpenTabSwitcherState === 'function'
       ? opts.getOpenTabSwitcherState
       : () => Promise.resolve({ ok: true, open: false }),
@@ -22,6 +24,13 @@ function createPipeline(options) {
       ? opts.isTabSwitcherOpeningForCapture
       : () => false
   });
+}
+
+function skipWhenOpenCaptureVisibility(_tab, hidden, _token, skipIfOpen) {
+  if (hidden && skipIfOpen) {
+    return Promise.resolve({ ok: true, skipped: true, reason: 'tab-switcher-open' });
+  }
+  return Promise.resolve({ ok: true, expiresAt: Date.now() + 2000, hiddenExistingHost: false, captureWasActive: true });
 }
 
 test('tab with existing valid thumbnail retains ok status when capture is skipped because switcher is open', async () => {
@@ -52,7 +61,7 @@ test('tab with existing valid thumbnail retains ok status when capture is skippe
   const pipeline = createPipeline({
     chromeApi,
     tracker,
-    getOpenTabSwitcherState: () => Promise.resolve({ ok: true, open: true })
+    setTabSwitcherCaptureVisibility: skipWhenOpenCaptureVisibility
   });
 
   const success = await pipeline.captureSwitcherThumbnailForTab(tab, 'scheduled');
@@ -89,7 +98,7 @@ test('tab with existing thumbnail is not marked pending during scheduling or ski
   const pipeline = createPipeline({
     chromeApi,
     tracker,
-    getOpenTabSwitcherState: () => Promise.resolve({ ok: true, open: true })
+    setTabSwitcherCaptureVisibility: skipWhenOpenCaptureVisibility
   });
 
   // Schedule capture
@@ -123,7 +132,7 @@ test('tab without existing thumbnail reverts to missing instead of failed when s
   const pipeline = createPipeline({
     chromeApi,
     tracker,
-    getOpenTabSwitcherState: () => Promise.resolve({ ok: true, open: true })
+    setTabSwitcherCaptureVisibility: skipWhenOpenCaptureVisibility
   });
 
   const success = await pipeline.captureSwitcherThumbnailForTab(tab, 'visible');

@@ -227,6 +227,7 @@ test('expired capture is discarded, released, and cannot overwrite a newer resul
     };
   }});
   await h.flush();
+  h.run('panelInjectedTabIds.add(10)');
   const pending = h.run('captureSwitcherThumbnailForTab')(active, 'command-immediate');
   await h.flush();
   await h.tick(2000);
@@ -273,6 +274,7 @@ test('capture failure always releases its document lease', async () => {
     };
   }});
   await h.flush();
+  h.run('panelInjectedTabIds.add(10)');
   const pending = h.run('captureSwitcherThumbnailForTab')(active, 'command-immediate');
   await h.tick(48);
   assert.equal(await pending, false);

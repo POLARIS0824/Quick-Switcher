@@ -308,6 +308,7 @@ for (const fallback of [false, true]) test(`production capture ${fallback ? 'scr
   sandbox.window.setTimeout = h.context.setTimeout;
   sandbox.window.clearTimeout = h.context.clearTimeout;
   await h.flush();
+  if (!fallback) h.run('panelInjectedTabIds.add(10)');
   assert.equal(await h.run('captureSwitcherThumbnailForTab')(tab, 'command-immediate'), false);
   assert.notEqual(visibilityDuringCapture, 'hidden');
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://example.com")'), '');

@@ -946,6 +946,9 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
   if (!chrome || !chrome.tabs || typeof chrome.tabs.sendMessage !== 'function') {
     return allowScriptFallback ? runScriptFallback() : Promise.resolve(fallbackValue);
   }
+  if (allowScriptFallback && !panelInjectedTabIds.has(tabId)) {
+    return runScriptFallback();
+  }
   return new Promise((resolve) => {
     try {
       chrome.tabs.sendMessage(tabId, payload, (response) => {
@@ -960,6 +963,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
           resolve(fallbackValue);
           return;
         }
+        panelInjectedTabIds.delete(tabId);
         runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
       });
     } catch (error) {
@@ -967,6 +971,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
         resolve(fallbackValue);
         return;
       }
+      panelInjectedTabIds.delete(tabId);
       runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
     }
   });
