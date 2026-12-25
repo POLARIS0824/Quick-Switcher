@@ -424,3 +424,40 @@ test('HTML pages enforce landmarks, heading hierarchy, native radios, target siz
   assert.equal(scripts[1], '../shared/settings.js');
   assert.equal(scripts[2], '../shared/page-a11y.js');
 });
+
+test('onboarding.css supports 320px reflow without horizontal overflow', () => {
+  const onboardingCss = fs.readFileSync(path.join(ROOT, 'pages/onboarding.css'), 'utf8');
+
+  // Clamped grid track minimums
+  assert.match(
+    onboardingCss,
+    /\.shortcuts-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(320px,\s*100%\),\s*1fr\)\);/s,
+    '.shortcuts-grid must clamp track minimum with min(320px, 100%)'
+  );
+  assert.match(
+    onboardingCss,
+    /\.features-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(210px,\s*100%\),\s*1fr\)\);/s,
+    '.features-grid must clamp track minimum with min(210px, 100%)'
+  );
+
+  // Responsive flex wrapping and min-width: 0 for text containers
+  assert.match(onboardingCss, /\.shortcut-item\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.keys\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-box\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.footer-links\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.footer-links\s*\{[^}]*justify-content:\s*center;/s);
+  assert.match(onboardingCss, /\.shortcut-desc\s*\{[^}]*min-width:\s*0;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-info\s*\{[^}]*min-width:\s*0;/s);
+
+  // Individual kbd chips keep white-space: nowrap so key caps do not split mid-label
+  assert.match(onboardingCss, /\bkbd\s*\{[^}]*white-space:\s*nowrap;/s);
+
+  // Narrow-viewport media query reduces horizontal padding at <=480px
+  const mediaMatch = onboardingCss.match(/@media\s*\(max-width:\s*480px\)\s*\{([\s\S]*)\}\s*$/);
+  assert.ok(mediaMatch, 'onboarding.css must include a @media (max-width: 480px) block');
+  const mediaBody = mediaMatch[1];
+  assert.match(mediaBody, /\bbody\s*\{[^}]*padding:\s*40px\s+12px\s+80px;/s);
+  assert.match(mediaBody, /\.card\s*\{[^}]*padding:\s*16px;/s);
+  assert.match(mediaBody, /\.shortcut-item\s*\{[^}]*padding:/s);
+  assert.match(mediaBody, /\.custom-shortcut-box\s*\{[^}]*padding:/s);
+});
