@@ -1065,6 +1065,8 @@
         all: unset;
         box-sizing: border-box;
         --x-tab-switcher-accent: #2563eb;
+        --x-tab-switcher-active-border-mix: 90%;
+        --x-tab-switcher-active-border-base: #0f172a;
         --x-tab-switcher-card-width: clamp(136px, calc((100vw - 68px) / var(--x-tab-count, 5)), 204px);
         --x-tab-switcher-gap: 6px;
         --x-tab-switcher-padding-panel: 10px;
@@ -1191,7 +1193,7 @@
       .x-tab-switcher-card[data-active="true"] {
         transform: none;
         animation: x-tab-switcher-card-pop var(--x-tab-switcher-motion-card);
-        border-color: color-mix(in srgb, var(--x-tab-switcher-card-accent, var(--x-tab-switcher-accent)) 32%, rgba(15, 23, 42, 0.08));
+        border-color: color-mix(in srgb, var(--x-tab-switcher-card-accent, var(--x-tab-switcher-accent)) var(--x-tab-switcher-active-border-mix), var(--x-tab-switcher-active-border-base));
         background:
           linear-gradient(
             180deg,
@@ -1427,6 +1429,8 @@
         }
       }
       #${PANEL_ID}[data-theme="dark"] {
+        --x-tab-switcher-active-border-mix: 70%;
+        --x-tab-switcher-active-border-base: #ffffff;
         --x-tab-switcher-thumb-stroke-color: rgba(255, 255, 255, 0.24);
         --x-tab-switcher-focus-ring-inner: #0f172a;
         --x-tab-switcher-focus-ring-outer: #93c5fd;
@@ -1448,7 +1452,6 @@
         box-shadow: none;
       }
       #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card[data-active="true"] {
-        border-color: color-mix(in srgb, var(--x-tab-switcher-card-accent, var(--x-tab-switcher-accent)) 34%, rgba(255, 255, 255, 0.12));
         background:
           linear-gradient(
             180deg,
