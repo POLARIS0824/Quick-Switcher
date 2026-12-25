@@ -1122,12 +1122,15 @@ function removeRecentSwitcherTab(tabId) {
 }
 
 const FAVICON_CACHE_MAX_ENTRIES = 128;
+const FAVICON_NEGATIVE_CACHE_MAX_ENTRIES = 128;
+const FAVICON_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const FAVICON_FETCH_TIMEOUT_MS = 120;
 const FAVICON_REMOTE_FETCH_TIMEOUT_MS = 3000;
 const FAVICON_MAX_BYTES = 256 * 1024;
 const OWN_EXTENSION_ICON_CACHE_KEY = '__quickswitch_own_extension_icon__';
 const DEFAULT_FAVICON_PROBE_PAGE_URL = 'https://quickswitch-default-favicon-probe.invalid/';
 const faviconDataUrlCache = new Map();
+const faviconNegativeCache = new Map();
 const faviconFetchInFlight = new Map();
 let defaultServiceFaviconDataUrlPromise = null;
 
@@ -1341,6 +1344,26 @@ function getRemoteFaviconFallbackUrl(tab, pageUrl) {
   }
 }
 
+function normalizeHttpFaviconUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return '';
+  }
+  const raw = rawUrl.trim();
+  if (!raw || raw.startsWith('data:image/')) {
+    return '';
+  }
+  try {
+    const parsed = new URL(raw);
+    const protocol = String(parsed.protocol || '').toLowerCase();
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return '';
+    }
+    return parsed.href;
+  } catch (error) {
+    return '';
+  }
+}
+
 function getCachedFaviconDataUrl(cacheKey) {
   if (!cacheKey || !faviconDataUrlCache.has(cacheKey)) {
     return '';
@@ -1355,6 +1378,7 @@ function setCachedFaviconDataUrl(cacheKey, dataUrl) {
   if (!cacheKey || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
     return;
   }
+  faviconNegativeCache.delete(cacheKey);
   if (faviconDataUrlCache.has(cacheKey)) {
     faviconDataUrlCache.delete(cacheKey);
   }
@@ -1366,6 +1390,38 @@ function setCachedFaviconDataUrl(cacheKey, dataUrl) {
     faviconDataUrlCache.delete(oldestKey);
   }
   faviconDataUrlCache.set(cacheKey, dataUrl);
+}
+
+function hasFreshNegativeFaviconCacheEntry(cacheKey) {
+  if (!cacheKey || !faviconNegativeCache.has(cacheKey)) {
+    return false;
+  }
+  const expiresAt = faviconNegativeCache.get(cacheKey);
+  if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
+    faviconNegativeCache.delete(cacheKey);
+    return false;
+  }
+  faviconNegativeCache.delete(cacheKey);
+  faviconNegativeCache.set(cacheKey, expiresAt);
+  return true;
+}
+
+function setNegativeFaviconCacheEntry(cacheKey) {
+  if (!cacheKey) {
+    return;
+  }
+  const expiresAt = Date.now() + FAVICON_NEGATIVE_CACHE_TTL_MS;
+  if (faviconNegativeCache.has(cacheKey)) {
+    faviconNegativeCache.delete(cacheKey);
+  }
+  while (faviconNegativeCache.size >= FAVICON_NEGATIVE_CACHE_MAX_ENTRIES) {
+    const oldestKey = faviconNegativeCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    faviconNegativeCache.delete(oldestKey);
+  }
+  faviconNegativeCache.set(cacheKey, expiresAt);
 }
 
 function arrayBufferToBase64(buffer) {
@@ -1624,6 +1680,9 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
   if (cached) {
     return Promise.resolve(cached);
   }
+  if (hasFreshNegativeFaviconCacheEntry(cacheKey)) {
+    return Promise.resolve('');
+  }
   if (faviconFetchInFlight.has(cacheKey)) {
     return faviconFetchInFlight.get(cacheKey);
   }
@@ -1648,6 +1707,8 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
     }
     if (dataUrl) {
       setCachedFaviconDataUrl(cacheKey, dataUrl);
+    } else {
+      setNegativeFaviconCacheEntry(cacheKey);
     }
     return dataUrl;
   };
@@ -1683,7 +1744,7 @@ function getSwitcherFaviconFetchTarget(tab, url) {
     return null;
   }
   return {
-    cacheKey: resolved,
+    cacheKey: fallbackFetchUrl || resolved,
     fetchUrl: serviceUrl,
     fallbackFetchUrl
   };
@@ -1734,25 +1795,39 @@ async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, opti
   const timeoutMs = options && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs
     : FAVICON_FETCH_TIMEOUT_MS;
-  const tasks = list.map((item) => {
+  const targetsByCacheKey = new Map();
+  list.forEach((item) => {
     if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
-      return null;
+      return;
     }
     const sourceTab = tabsById.get(item.id) || { id: item.id, url: item.url, incognito: false };
     if (sourceTab.incognito === true) {
-      return null;
+      return;
     }
     const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
-    if (!target) {
-      return null;
+    if (!target || hasFreshNegativeFaviconCacheEntry(target.cacheKey)) {
+      return;
     }
-    return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
-      if (dataUrl && dataUrl.startsWith('data:image/')) {
-        item.favIconUrl = dataUrl;
-      }
-      return Boolean(dataUrl);
-    });
-  }).filter(Boolean);
+    let group = targetsByCacheKey.get(target.cacheKey);
+    if (!group) {
+      group = { target, items: [] };
+      targetsByCacheKey.set(target.cacheKey, group);
+    }
+    group.items.push(item);
+  });
+  const tasks = [];
+  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
+    tasks.push(
+      fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
+        if (dataUrl && dataUrl.startsWith('data:image/')) {
+          groupItems.forEach((item) => {
+            item.favIconUrl = dataUrl;
+          });
+        }
+        return Boolean(dataUrl);
+      })
+    );
+  });
   if (!tasks.length) {
     return list;
   }
@@ -1771,7 +1846,7 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
       tabsById.set(tab.id, tab);
     }
   });
-  const pendingTargets = [];
+  const targetsByCacheKey = new Map();
   list.forEach((item) => {
     if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
       return;
@@ -1781,12 +1856,17 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
       return;
     }
     const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
-    if (!target) {
+    if (!target || hasFreshNegativeFaviconCacheEntry(target.cacheKey)) {
       return;
     }
-    pendingTargets.push({ item, target });
+    let group = targetsByCacheKey.get(target.cacheKey);
+    if (!group) {
+      group = { target, items: [] };
+      targetsByCacheKey.set(target.cacheKey, group);
+    }
+    group.items.push(item);
   });
-  if (!pendingTargets.length) {
+  if (!targetsByCacheKey.size) {
     return null;
   }
 
@@ -1802,24 +1882,24 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
     activePanelSessionByHostTabId.get(hostTab.id) === sessionId
   );
 
-  pendingTargets.forEach(({ item, target }) => {
+  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
     fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
       if (cancelled || !dataUrl || !dataUrl.startsWith('data:image/')) {
         return;
       }
-      const update = {
+      const updates = groupItems.map((item) => ({
         tabId: item.id,
         url: item.url,
         favIconUrl: dataUrl
-      };
+      }));
       if (mountedHostTab) {
         if (!isSessionActiveForHost(mountedHostTab)) {
           return;
         }
-        postTabSwitcherFaviconUpdates(mountedHostTab, [update], sessionId);
+        postTabSwitcherFaviconUpdates(mountedHostTab, updates, sessionId);
         return;
       }
-      readyUpdates.push(update);
+      readyUpdates.push(...updates);
     }).catch(() => {});
   });
 
@@ -3651,12 +3731,32 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
       clearSwitcherThumbnailPriority(tabId);
       if (tab) {
         updateRecentSwitcherTab(tab);
+        if (tab.incognito !== true) {
+          const nextResolvedUrl = getResolvedTabUrl(tab);
+          if (nextResolvedUrl) {
+            faviconNegativeCache.delete(nextResolvedUrl);
+          }
+          const changedUrl = changeInfo.url.trim();
+          if (changedUrl && changedUrl !== nextResolvedUrl) {
+            faviconNegativeCache.delete(changedUrl);
+          }
+          const normalizedTabFavIconUrl = normalizeHttpFaviconUrl(tab.favIconUrl);
+          if (normalizedTabFavIconUrl) {
+            faviconNegativeCache.delete(normalizedTabFavIconUrl);
+          }
+        }
       }
     }
     if (typeof changeInfo.favIconUrl === 'string' && changeInfo.favIconUrl.trim() && tab && tab.incognito !== true) {
       const updatedUrl = getResolvedTabUrl(tab);
       if (updatedUrl) {
         faviconDataUrlCache.delete(updatedUrl);
+        faviconNegativeCache.delete(updatedUrl);
+      }
+      const normalizedFavIconUrl = normalizeHttpFaviconUrl(changeInfo.favIconUrl);
+      if (normalizedFavIconUrl) {
+        faviconDataUrlCache.delete(normalizedFavIconUrl);
+        faviconNegativeCache.delete(normalizedFavIconUrl);
       }
     }
     if (tab && tab.active === true && (typeof changeInfo.title === 'string' || typeof changeInfo.favIconUrl === 'string')) {
