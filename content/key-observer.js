@@ -2,9 +2,6 @@
   const RUNTIME_KEY = '_quickswitch_shortcut_key_observer_2026_unique_';
   const RUNTIME_VERSION = 2;
   const chromeApi = typeof chrome !== 'undefined' ? chrome : null;
-  const sharedShortcut = typeof globalThis !== 'undefined' && globalThis.QuickSwitchShortcut
-    ? globalThis.QuickSwitchShortcut
-    : null;
   const previousRuntime = window[RUNTIME_KEY];
   try {
     if (previousRuntime && previousRuntime.version === RUNTIME_VERSION && previousRuntime.isAlive()) return;
@@ -21,192 +18,218 @@
   }
   const RELEASE_REPLAY_WINDOW_MS = 5000;
   const PRE_COMMAND_RELEASE_MAX_DRIFT_MS = 80;
-  let armedReleaseKeys = [];
-  const recentTrustedKeydownAtByKey = new Map();
-  const recentTrustedReleaseAtByKey = new Map();
+  const MODIFIER_NAMES = ['Alt', 'Control', 'Meta', 'Shift'];
+  const recentKeydownAt = [0, 0, 0, 0];
+  const recentReleaseAt = [0, 0, 0, 0];
+  let pendingKeydownMask = 0;
+  let armedModifierMask = 0;
+  let armedModifierSlots = [];
 
-  function normalizeReleaseKey(value) {
-    const key = String(value || '');
-    return key.length === 1 ? key.toLowerCase() : key;
+  function resolveModifierSlotFromKey(key) {
+    if (key === 'Alt') {
+      return 0;
+    }
+    if (key === 'Control') {
+      return 1;
+    }
+    if (key === 'Meta') {
+      return 2;
+    }
+    if (key === 'Shift') {
+      return 3;
+    }
+    return -1;
   }
 
-  function normalizeReleaseCode(value) {
-    if (sharedShortcut && typeof sharedShortcut.normalizeModifierOrKeyCode === 'function') {
-      return sharedShortcut.normalizeModifierOrKeyCode(value);
-    }
-    const code = String(value || '');
+  function resolveModifierSlotFromCode(code) {
     if (code === 'AltLeft' || code === 'AltRight') {
-      return 'Alt';
+      return 0;
     }
     if (code === 'ControlLeft' || code === 'ControlRight') {
-      return 'Control';
+      return 1;
     }
     if (code === 'MetaLeft' || code === 'MetaRight') {
-      return 'Meta';
+      return 2;
     }
     if (code === 'ShiftLeft' || code === 'ShiftRight') {
-      return 'Shift';
+      return 3;
     }
-    if (/^Key[A-Z]$/.test(code)) {
-      return code.slice(3).toLowerCase();
-    }
-    if (/^Digit\d$/.test(code)) {
-      return code.slice(5);
-    }
-    const aliases = {
-      Backquote: '`',
-      Backslash: '\\',
-      BracketLeft: '[',
-      BracketRight: ']',
-      Comma: ',',
-      Equal: '=',
-      Minus: '-',
-      Period: '.',
-      Quote: "'",
-      Semicolon: ';',
-      Slash: '/'
-    };
-    return aliases[code] || '';
-  }
-
-  function getShortcutReleaseCandidates(event) {
-    return Array.from(new Set([
-      normalizeReleaseKey(event && event.key),
-      normalizeReleaseCode(event && event.code)
-    ].filter(Boolean)));
-  }
-
-  function getShortcutKeydownCandidates(event) {
-    const candidates = getShortcutReleaseCandidates(event);
-    if (event && event.altKey) {
-      candidates.push('Alt');
-    }
-    if (event && event.ctrlKey) {
-      candidates.push('Control');
-    }
-    if (event && event.metaKey) {
-      candidates.push('Meta');
-    }
-    if (event && event.shiftKey) {
-      candidates.push('Shift');
-    }
-    return Array.from(new Set(candidates));
-  }
-
-  function pruneTrustedShortcutEvents(now) {
-    [recentTrustedKeydownAtByKey, recentTrustedReleaseAtByKey].forEach((eventsByKey) => {
-      eventsByKey.forEach((observedAt, key) => {
-        if ((now - observedAt) > RELEASE_REPLAY_WINDOW_MS) {
-          eventsByKey.delete(key);
-        }
-      });
-    });
+    return -1;
   }
 
   function rememberTrustedShortcutKeydown(event) {
     if (!event || event.isTrusted !== true || event.isComposing || event.repeat) {
       return;
     }
+    const keySlot = resolveModifierSlotFromKey(event.key);
+    const codeSlot = resolveModifierSlotFromCode(event.code);
+    let mask = 0;
+    if (keySlot !== -1) {
+      mask |= (1 << keySlot);
+    }
+    if (codeSlot !== -1) {
+      mask |= (1 << codeSlot);
+    }
+    if (event.altKey) {
+      mask |= 1;
+    }
+    if (event.ctrlKey) {
+      mask |= 2;
+    }
+    if (event.metaKey) {
+      mask |= 4;
+    }
+    if (event.shiftKey) {
+      mask |= 8;
+    }
+    if (mask === 0) {
+      return;
+    }
     const pressedAt = Date.now();
-    pruneTrustedShortcutEvents(pressedAt);
-    getShortcutKeydownCandidates(event).forEach((key) => {
-      recentTrustedKeydownAtByKey.set(key, pressedAt);
-    });
+    if (mask & 1) {
+      recentKeydownAt[0] = pressedAt;
+    }
+    if (mask & 2) {
+      recentKeydownAt[1] = pressedAt;
+    }
+    if (mask & 4) {
+      recentKeydownAt[2] = pressedAt;
+    }
+    if (mask & 8) {
+      recentKeydownAt[3] = pressedAt;
+    }
+    pendingKeydownMask |= mask;
   }
 
-  function getReleasedShortcutKey(event) {
-    const directKey = getShortcutReleaseCandidates(event)
-      .find((key) => armedReleaseKeys.includes(key));
-    if (directKey) {
-      return directKey;
+  function getReleasedShortcutKey(event, keySlot, codeSlot) {
+    if (keySlot !== -1 && (armedModifierMask & (1 << keySlot))) {
+      return MODIFIER_NAMES[keySlot];
     }
-    if (event && event.altKey === false && armedReleaseKeys.includes('Alt')) {
-      return 'Alt';
+    if (codeSlot !== -1 && (armedModifierMask & (1 << codeSlot))) {
+      return MODIFIER_NAMES[codeSlot];
     }
-    if (event && event.ctrlKey === false && armedReleaseKeys.includes('Control')) {
-      return 'Control';
-    }
-    if (event && event.metaKey === false && armedReleaseKeys.includes('Meta')) {
-      return 'Meta';
-    }
-    if (event && event.shiftKey === false && armedReleaseKeys.includes('Shift')) {
-      return 'Shift';
+    if (event) {
+      if (event.altKey === false && (armedModifierMask & 1)) {
+        return 'Alt';
+      }
+      if (event.ctrlKey === false && (armedModifierMask & 2)) {
+        return 'Control';
+      }
+      if (event.metaKey === false && (armedModifierMask & 4)) {
+        return 'Meta';
+      }
+      if (event.shiftKey === false && (armedModifierMask & 8)) {
+        return 'Shift';
+      }
     }
     return '';
   }
 
-  const RELEASE_MODIFIER_FLAGS = [
-    ['Alt', 'altKey'],
-    ['Control', 'ctrlKey'],
-    ['Meta', 'metaKey'],
-    ['Shift', 'shiftKey']
-  ];
-
-  function rememberTrustedShortcutRelease(event) {
-    const releasedAt = Date.now();
-    pruneTrustedShortcutEvents(releasedAt);
-    getShortcutReleaseCandidates(event).forEach((key) => {
-      recentTrustedReleaseAtByKey.set(key, releasedAt);
-    });
-    if (!event) {
-      return;
+  function recordDirectModifierRelease(slot, releasedAt) {
+    const keydownAt = recentKeydownAt[slot];
+    if (keydownAt > 0 && (releasedAt - keydownAt) > RELEASE_REPLAY_WINDOW_MS) {
+      recentKeydownAt[slot] = 0;
     }
-    // Only infer a modifier release when its keydown is newer than its last recorded release.
-    RELEASE_MODIFIER_FLAGS.forEach(([modifier, flag]) => {
-      if (event[flag] !== false) {
-        return;
-      }
-      const keydownAt = recentTrustedKeydownAtByKey.get(modifier);
-      const lastReleasedAt = recentTrustedReleaseAtByKey.get(modifier) || 0;
-      if (Number.isFinite(keydownAt) && keydownAt > lastReleasedAt) {
-        recentTrustedReleaseAtByKey.set(modifier, releasedAt);
-      }
-    });
+    recentReleaseAt[slot] = releasedAt;
+    pendingKeydownMask &= ~(1 << slot);
   }
 
-  function getBufferedReleasedShortcutKey(keys, commandStartedAt) {
+  function inferModifierRelease(slot, flagValue, releasedAt) {
+    if (flagValue !== false) {
+      return;
+    }
+    const keydownAt = recentKeydownAt[slot];
+    const lastReleasedAt = recentReleaseAt[slot];
+    if (keydownAt > 0) {
+      if ((releasedAt - keydownAt) > RELEASE_REPLAY_WINDOW_MS) {
+        recentKeydownAt[slot] = 0;
+      } else if (keydownAt > lastReleasedAt) {
+        recentReleaseAt[slot] = releasedAt;
+      }
+    }
+    pendingKeydownMask &= ~(1 << slot);
+  }
+
+  function rememberTrustedShortcutRelease(event, keySlot, codeSlot) {
+    if (keySlot === -1 && codeSlot === -1 && pendingKeydownMask === 0) {
+      return;
+    }
+    const releasedAt = Date.now();
+    if (keySlot !== -1) {
+      recordDirectModifierRelease(keySlot, releasedAt);
+    }
+    if (codeSlot !== -1 && codeSlot !== keySlot) {
+      recordDirectModifierRelease(codeSlot, releasedAt);
+    }
+    if (!event || pendingKeydownMask === 0) {
+      return;
+    }
+    // Only infer a modifier release when its keydown is newer than its last recorded release
+    // and still within the replay window.
+    if (pendingKeydownMask & 1) {
+      inferModifierRelease(0, event.altKey, releasedAt);
+    }
+    if (pendingKeydownMask & 2) {
+      inferModifierRelease(1, event.ctrlKey, releasedAt);
+    }
+    if (pendingKeydownMask & 4) {
+      inferModifierRelease(2, event.metaKey, releasedAt);
+    }
+    if (pendingKeydownMask & 8) {
+      inferModifierRelease(3, event.shiftKey, releasedAt);
+    }
+  }
+
+  function getBufferedReleasedShortcutKey(slots, commandStartedAt) {
     const startedAt = Number(commandStartedAt);
-    if (!Number.isFinite(startedAt) || startedAt <= 0) {
+    if (!Number.isFinite(startedAt) || startedAt <= 0 || slots.length === 0) {
       return '';
     }
     const now = Date.now();
-    return keys.find((key) => {
-      const observedAt = recentTrustedReleaseAtByKey.get(key);
-      if (!Number.isFinite(observedAt) ||
-          (now - observedAt) > RELEASE_REPLAY_WINDOW_MS) {
-        return false;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i];
+      const observedAt = recentReleaseAt[slot];
+      if (observedAt <= 0 || (now - observedAt) > RELEASE_REPLAY_WINDOW_MS) {
+        continue;
       }
+      const keydownAt = recentKeydownAt[slot];
       if (observedAt >= startedAt) {
-        const keydownAt = recentTrustedKeydownAtByKey.get(key);
-        if (Number.isFinite(keydownAt) && keydownAt > observedAt) {
-          return false;
+        if (keydownAt > 0 && keydownAt > observedAt) {
+          continue;
         }
-        return true;
+        return MODIFIER_NAMES[slot];
       }
       const isRecentDrift = (startedAt - observedAt) <= PRE_COMMAND_RELEASE_MAX_DRIFT_MS;
       if (!isRecentDrift) {
-        return false;
+        continue;
       }
-      const keydownAt = recentTrustedKeydownAtByKey.get(key);
-      if (Number.isFinite(keydownAt)) {
-        return keydownAt <= observedAt && (observedAt - keydownAt) <= RELEASE_REPLAY_WINDOW_MS;
+      if (keydownAt > 0) {
+        if (keydownAt <= observedAt && (observedAt - keydownAt) <= RELEASE_REPLAY_WINDOW_MS) {
+          return MODIFIER_NAMES[slot];
+        }
+        continue;
       }
-      return true;
-    }) || '';
+      return MODIFIER_NAMES[slot];
+    }
+    return '';
   }
 
   function disarm() {
-    armedReleaseKeys = [];
+    armedModifierMask = 0;
+    armedModifierSlots = [];
     return { ok: true };
   }
 
   function relayTabSwitcherShortcutRelease(key) {
-    if (!key) {
+    const slot = resolveModifierSlotFromKey(key);
+    if (slot === -1) {
       return;
     }
-    armedReleaseKeys = [];
-    recentTrustedKeydownAtByKey.delete(key);
-    recentTrustedReleaseAtByKey.delete(key);
+    armedModifierMask = 0;
+    armedModifierSlots = [];
+    recentKeydownAt[slot] = 0;
+    recentReleaseAt[slot] = 0;
+    pendingKeydownMask &= ~(1 << slot);
     try {
       chromeApi.runtime.sendMessage({
         action: 'notifyTabSwitcherShortcutModifierReleased',
@@ -223,17 +246,28 @@
     if (!request || request.action !== 'armTabSwitcherShortcutRelease') {
       return;
     }
-    armedReleaseKeys = (Array.isArray(request.keys) ? request.keys : [request.key])
-      .map(normalizeReleaseKey)
-      .filter(Boolean);
+    const rawKeys = Array.isArray(request.keys) ? request.keys : [request.key];
+    armedModifierMask = 0;
+    armedModifierSlots = [];
+    for (let i = 0; i < rawKeys.length; i += 1) {
+      const rawKey = rawKeys[i];
+      let slot = resolveModifierSlotFromKey(rawKey);
+      if (slot === -1) {
+        slot = resolveModifierSlotFromCode(rawKey);
+      }
+      if (slot !== -1 && !(armedModifierMask & (1 << slot))) {
+        armedModifierMask |= (1 << slot);
+        armedModifierSlots.push(slot);
+      }
+    }
     const bufferedKey = getBufferedReleasedShortcutKey(
-      armedReleaseKeys,
+      armedModifierSlots,
       request.commandStartedAt
     );
     if (bufferedKey) {
       relayTabSwitcherShortcutRelease(bufferedKey);
     }
-    return { ok: armedReleaseKeys.length > 0 || Boolean(bufferedKey) };
+    return { ok: armedModifierSlots.length > 0 || Boolean(bufferedKey) };
   }
 
   const runtimeMessageListener = (request, _sender, sendResponse) => {
@@ -253,8 +287,16 @@
     if (!event || event.isTrusted !== true) {
       return;
     }
-    rememberTrustedShortcutRelease(event);
-    const key = getReleasedShortcutKey(event);
+    const keySlot = resolveModifierSlotFromKey(event.key);
+    const codeSlot = resolveModifierSlotFromCode(event.code);
+    if (keySlot === -1 && codeSlot === -1 && armedModifierMask === 0 && pendingKeydownMask === 0) {
+      return;
+    }
+    rememberTrustedShortcutRelease(event, keySlot, codeSlot);
+    if (armedModifierMask === 0) {
+      return;
+    }
+    const key = getReleasedShortcutKey(event, keySlot, codeSlot);
     if (!key) {
       return;
     }
@@ -265,7 +307,11 @@
     if (event && event.target && event.target !== window) {
       return;
     }
-    recentTrustedKeydownAtByKey.clear();
+    recentKeydownAt[0] = 0;
+    recentKeydownAt[1] = 0;
+    recentKeydownAt[2] = 0;
+    recentKeydownAt[3] = 0;
+    pendingKeydownMask = 0;
   }
 
   window.addEventListener('keydown', rememberTrustedShortcutKeydown, true);
@@ -281,7 +327,8 @@
     },
     cleanup() {
       disposed = true;
-      armedReleaseKeys = [];
+      armedModifierMask = 0;
+      armedModifierSlots = [];
       window.removeEventListener('keydown', rememberTrustedShortcutKeydown, true);
       window.removeEventListener('keyup', notifyTabSwitcherShortcutModifierReleased, true);
       window.removeEventListener('blur', handleWindowBlur, false);
