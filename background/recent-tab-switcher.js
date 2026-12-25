@@ -273,74 +273,137 @@
       return recentStack[existingIndex];
     }
 
+    function isHigherPriorityColdFillCandidate(a, b) {
+      if (a.lastAccessed !== b.lastAccessed) {
+        return a.lastAccessed > b.lastAccessed;
+      }
+      return a.index < b.index;
+    }
+
+    function siftDownColdFillHeap(heap, startIndex) {
+      const length = heap.length;
+      let index = startIndex;
+      while (true) {
+        const left = (index << 1) + 1;
+        const right = left + 1;
+        let best = index;
+        if (left < length && isHigherPriorityColdFillCandidate(heap[left], heap[best])) {
+          best = left;
+        }
+        if (right < length && isHigherPriorityColdFillCandidate(heap[right], heap[best])) {
+          best = right;
+        }
+        if (best === index) {
+          break;
+        }
+        const tmp = heap[index];
+        heap[index] = heap[best];
+        heap[best] = tmp;
+        index = best;
+      }
+    }
+
+    function popMaxColdFillCandidate(heap) {
+      if (heap.length === 0) {
+        return null;
+      }
+      const top = heap[0];
+      const last = heap.pop();
+      if (heap.length > 0) {
+        heap[0] = last;
+        siftDownColdFillHeap(heap, 0);
+      }
+      return top;
+    }
+
     function getRecentTabs(tabs, requestOptions) {
       const request = requestOptions && typeof requestOptions === 'object' ? requestOptions : {};
       const requestedLimit = toPositiveInteger(request.limit, limit);
       const tabList = Array.isArray(tabs) ? tabs : [];
-      const tabById = new Map();
-      tabList.forEach((tab) => {
-        if (tab && typeof tab.id === 'number' && shouldIncludeTab(tab)) {
-          tabById.set(tab.id, {
-            ...tab,
-            url: getResolvedTabUrl(tab)
-          });
-        }
-      });
 
       const results = [];
       const seenIds = new Set();
-      recentStack.forEach((snapshot) => {
-        if (!snapshot || seenIds.has(snapshot.id)) {
-          return;
-        }
-        const liveTab = tabById.get(snapshot.id);
-        if (!liveTab) {
-          return;
-        }
-        seenIds.add(snapshot.id);
-        const thumbnailState = getThumbnailState(snapshot.id, getResolvedTabUrl(liveTab) || snapshot.url);
-        results.push({
-          ...snapshot,
-          ...liveTab,
-          url: getResolvedTabUrl(liveTab) || snapshot.url,
-          title: sanitizeText(liveTab.title) || snapshot.title,
-          favIconUrl: liveTab.favIconUrl || snapshot.favIconUrl || '',
-          _xSwitcherVisitedAt: snapshot.visitedAt,
-          _xSwitcherThumbnail: thumbnailState.dataUrl,
-          _xSwitcherThumbnailStatus: thumbnailState.status,
-          _xSwitcherThumbnailReason: thumbnailState.reason
-        });
-      });
 
-      if (results.length < requestedLimit) {
-        tabList
-          .filter((tab) => tab && typeof tab.id === 'number' && !seenIds.has(tab.id) && shouldIncludeTab(tab))
-          .slice()
-          .sort((a, b) => {
-            const accessA = Number(a.lastAccessed) || 0;
-            const accessB = Number(b.lastAccessed) || 0;
-            return accessB - accessA;
-          })
-          .forEach((tab) => {
-            if (results.length >= requestedLimit || seenIds.has(tab.id)) {
-              return;
-            }
-            seenIds.add(tab.id);
-            const thumbnailState = getThumbnailState(tab.id, getResolvedTabUrl(tab));
-            results.push({
-              ...tab,
-              url: getResolvedTabUrl(tab),
-              title: sanitizeText(tab.title),
-              favIconUrl: tab.favIconUrl || '',
-              _xSwitcherVisitedAt: Number(tab.lastAccessed) || 0,
-              _xSwitcherThumbnail: thumbnailState.dataUrl,
-              _xSwitcherThumbnailStatus: thumbnailState.status,
-              _xSwitcherThumbnailReason: thumbnailState.reason
-            });
+      if (recentStack.length > 0 && tabList.length > 0) {
+        const tabById = new Map();
+        for (let i = 0; i < tabList.length; i += 1) {
+          const tab = tabList[i];
+          if (tab && typeof tab.id === 'number') {
+            tabById.set(tab.id, tab);
+          }
+        }
+
+        for (let i = 0; i < recentStack.length && results.length < requestedLimit; i += 1) {
+          const snapshot = recentStack[i];
+          if (!snapshot || seenIds.has(snapshot.id)) {
+            continue;
+          }
+          const liveTab = tabById.get(snapshot.id);
+          if (!liveTab) {
+            continue;
+          }
+          if (!shouldIncludeTab(liveTab)) {
+            seenIds.add(snapshot.id);
+            continue;
+          }
+          seenIds.add(snapshot.id);
+          const resolvedUrl = getResolvedTabUrl(liveTab) || snapshot.url;
+          const thumbnailState = getThumbnailState(snapshot.id, resolvedUrl);
+          results.push({
+            ...snapshot,
+            ...liveTab,
+            url: resolvedUrl,
+            title: sanitizeText(liveTab.title) || snapshot.title,
+            favIconUrl: liveTab.favIconUrl || snapshot.favIconUrl || '',
+            _xSwitcherVisitedAt: snapshot.visitedAt,
+            _xSwitcherThumbnail: thumbnailState.dataUrl,
+            _xSwitcherThumbnailStatus: thumbnailState.status,
+            _xSwitcherThumbnailReason: thumbnailState.reason
           });
+        }
       }
 
-      return results.slice(0, requestedLimit);
+      if (results.length < requestedLimit && tabList.length > 0) {
+        const heap = [];
+        for (let index = 0; index < tabList.length; index += 1) {
+          const tab = tabList[index];
+          if (tab && typeof tab.id === 'number' && !seenIds.has(tab.id)) {
+            heap.push({
+              tab,
+              lastAccessed: Number(tab.lastAccessed) || 0,
+              index
+            });
+          }
+        }
+        for (let i = (heap.length >> 1) - 1; i >= 0; i -= 1) {
+          siftDownColdFillHeap(heap, i);
+        }
+        while (results.length < requestedLimit && heap.length > 0) {
+          const candidate = popMaxColdFillCandidate(heap);
+          const tab = candidate.tab;
+          if (seenIds.has(tab.id)) {
+            continue;
+          }
+          if (!shouldIncludeTab(tab)) {
+            continue;
+          }
+          seenIds.add(tab.id);
+          const resolvedUrl = getResolvedTabUrl(tab);
+          const thumbnailState = getThumbnailState(tab.id, resolvedUrl);
+          results.push({
+            ...tab,
+            url: resolvedUrl,
+            title: sanitizeText(tab.title),
+            favIconUrl: tab.favIconUrl || '',
+            _xSwitcherVisitedAt: candidate.lastAccessed,
+            _xSwitcherThumbnail: thumbnailState.dataUrl,
+            _xSwitcherThumbnailStatus: thumbnailState.status,
+            _xSwitcherThumbnailReason: thumbnailState.reason
+          });
+        }
+      }
+
+      return results;
     }
 
     function setThumbnail(tabId, dataUrl, capturedAt, metadata) {

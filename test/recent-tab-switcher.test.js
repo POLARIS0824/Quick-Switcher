@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const RECENT_TAB_SWITCHER = require('../background/recent-tab-switcher.js');
+const { createBackgroundHarness } = require('./helpers/background-harness.js');
 
 function makeTab(id, url, extra) {
   return Object.assign({
@@ -319,4 +320,183 @@ test('dirty thumbnail revision tracking handles setThumbnail, setThumbnailStatus
   assert.equal(coldTracker.hasLiveThumbnail(2), true);
   assert.equal(coldTracker.hasLiveThumbnail(3), true);
 });
+
+test('getRecentTabs bounds URL parses and shouldIncludeTab calls to <= limit at 500 tabs', () => {
+  const tabs = [];
+  for (let i = 1; i <= 500; i += 1) {
+    tabs.push(makeTab(i, `https://site-${i % 40}.example.com/page/${i}`, {
+      lastAccessed: 100000 - i * 10
+    }));
+  }
+
+  // 1) Default shouldIncludeTab with 6 MRU tabs and limit 12 (partial MRU + cold fill).
+  const defaultTracker = RECENT_TAB_SWITCHER.createRecentTabTracker({ limit: 12 });
+  for (let i = 6; i >= 1; i -= 1) {
+    defaultTracker.recordTab(tabs[i - 1]);
+  }
+
+  const OriginalURL = global.URL;
+  let urlParseCount = 0;
+  class CountingURL extends OriginalURL {
+    constructor(...args) {
+      urlParseCount += 1;
+      super(...args);
+    }
+  }
+  const originalSort = Array.prototype.sort;
+  let sortCalls = 0;
+  Array.prototype.sort = function trackedSort(...args) {
+    sortCalls += 1;
+    return originalSort.apply(this, args);
+  };
+  global.URL = CountingURL;
+  try {
+    const partialResult = defaultTracker.getRecentTabs(tabs, { limit: 12 });
+    assert.equal(partialResult.length, 12);
+    assert.deepEqual(
+      partialResult.map((t) => t.id),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    );
+    assert.ok(urlParseCount <= 12, `expected <= 12 URL parses, got ${urlParseCount}`);
+    assert.equal(sortCalls, 0, 'cold fill must use heap selection instead of Array.prototype.sort');
+
+    // 2) Full cold fill (empty MRU stack) with limit 5.
+    urlParseCount = 0;
+    const coldTracker = RECENT_TAB_SWITCHER.createRecentTabTracker({ limit: 5 });
+    const coldResult = coldTracker.getRecentTabs(tabs, { limit: 5 });
+    assert.deepEqual(coldResult.map((t) => t.id), [1, 2, 3, 4, 5]);
+    assert.ok(urlParseCount <= 5, `expected <= 5 URL parses on cold fill, got ${urlParseCount}`);
+    assert.equal(sortCalls, 0);
+  } finally {
+    global.URL = OriginalURL;
+    Array.prototype.sort = originalSort;
+  }
+
+  // 3) Custom shouldIncludeTab invocation count on warm MRU stack (> limit entries).
+  let includeCalls = 0;
+  const countingTracker = RECENT_TAB_SWITCHER.createRecentTabTracker({
+    limit: 5,
+    shouldIncludeTab(tab) {
+      includeCalls += 1;
+      return permissiveShouldIncludeTab(tab);
+    }
+  });
+  for (let i = 10; i >= 1; i -= 1) {
+    countingTracker.recordTab(tabs[i - 1]);
+  }
+  includeCalls = 0;
+  const warmResult = countingTracker.getRecentTabs(tabs, { limit: 5 });
+  assert.deepEqual(warmResult.map((t) => t.id), [1, 2, 3, 4, 5]);
+  assert.equal(includeCalls, 5, 'warm MRU must stop validating once limit is reached');
+});
+
+test('cold-fill selection skips excluded tabs among highest lastAccessed and preserves stable tie-break order', () => {
+  const tracker = RECENT_TAB_SWITCHER.createRecentTabTracker({ limit: 5 });
+  // Seed 1 MRU tab (id 10), then leave 4 slots for cold fill.
+  tracker.recordTab(makeTab(10, 'https://mru.example.com/10', { lastAccessed: 100 }));
+
+  const tabs = [
+    makeTab(1, 'chrome://settings/', { lastAccessed: 9999 }),
+    makeTab(2, 'javascript:void(0)', { lastAccessed: 9998 }),
+    makeTab(3, 'https://incognito.example.com/3', { lastAccessed: 9997, incognito: true }),
+    makeTab(10, 'https://mru.example.com/10', { lastAccessed: 100 }),
+    // Equal lastAccessed = 5000: must preserve input array order [20, 15, 25].
+    makeTab(20, 'https://tie.example.com/a', { lastAccessed: 5000 }),
+    makeTab(15, 'https://tie.example.com/b', { lastAccessed: 5000 }),
+    makeTab(25, 'https://tie.example.com/c', { lastAccessed: 5000 }),
+    // Excluded tab at same timestamp 5000 should be skipped cleanly.
+    makeTab(99, 'chrome://extensions/', { lastAccessed: 5000 }),
+    makeTab(30, 'https://older.example.com/30', { lastAccessed: 4000 }),
+    makeTab(31, 'https://oldest.example.com/31', { lastAccessed: 3000 })
+  ];
+
+  const recent = tracker.getRecentTabs(tabs, { limit: 5 });
+  assert.deepEqual(recent.map((t) => t.id), [10, 20, 15, 25, 30]);
+});
+
+test('getRecentTabsForSwitcher bounds URL parses at 500 tabs and preserves filtering and incognito isolation', () => {
+  const tabs = [];
+  for (let i = 1; i <= 500; i += 1) {
+    tabs.push({
+      id: i,
+      windowId: 1,
+      active: i === 1,
+      status: 'complete',
+      pinned: false,
+      incognito: false,
+      windowType: 'normal',
+      url: `https://site-${i % 40}.example.com/section/${i}?tab=${i}`,
+      title: `Page ${i}`,
+      favIconUrl: '',
+      lastAccessed: 1000000 - i * 10
+    });
+  }
+  const h = createBackgroundHarness({ tabs });
+  const OriginalURL = h.context.URL;
+  let urlParseCount = 0;
+  h.context.URL = class CountingURL extends OriginalURL {
+    constructor(...args) {
+      urlParseCount += 1;
+      super(...args);
+    }
+  };
+
+  // Verify isOwnExtensionPageUrl skips new URL() for standard web URLs and handles case-insensitive extension URLs.
+  urlParseCount = 0;
+  assert.equal(h.run(`isOwnExtensionPageUrl('https://example.com/path')`), false);
+  assert.equal(urlParseCount, 0, 'isOwnExtensionPageUrl must skip new URL() for non-extension URLs');
+  assert.equal(h.run(`isOwnExtensionPageUrl('CHROME-EXTENSION://test-extension/pages/onboarding.html')`), true);
+  assert.equal(urlParseCount, 1);
+
+  // 1) Cold fill at 500 tabs (limit 5).
+  h.context.__testTabs = tabs;
+  urlParseCount = 0;
+  const coldItems = h.run(`getRecentTabsForSwitcher(__testTabs, 1, false)`);
+  assert.equal(coldItems.length, 5);
+  assert.deepEqual(Array.from(coldItems, (item) => item.id), [1, 2, 3, 4, 5]);
+  assert.ok(urlParseCount <= 12, `expected <= 12 URL parses on cold getRecentTabsForSwitcher, got ${urlParseCount}`);
+
+  // 2) Steady state (6 tabs in MRU) at 500 tabs (limit 5).
+  h.run(`
+    for (let i = 6; i >= 1; i -= 1) {
+      recentTabTracker.recordTab(__testTabs[i - 1]);
+    }
+  `);
+  urlParseCount = 0;
+  const steadyItems = h.run(`getRecentTabsForSwitcher(__testTabs, 1, false)`);
+  assert.equal(steadyItems.length, 5);
+  assert.deepEqual(Array.from(steadyItems, (item) => item.id), [1, 2, 3, 4, 5]);
+  assert.ok(urlParseCount <= 12, `expected <= 12 URL parses on steady getRecentTabsForSwitcher, got ${urlParseCount}`);
+
+  // 3) Mixed excluded + incognito tabs with equal lastAccessed timestamps.
+  h.context.__mixedTabs = [
+    { id: 901, windowId: 1, windowType: 'normal', incognito: false, url: 'javascript:void(0)', title: 'JS', lastAccessed: 9000 },
+    { id: 902, windowId: 1, windowType: 'normal', incognito: false, url: 'chrome-extension://test-extension/pages/switcher-host.html', title: 'Host', lastAccessed: 8999 },
+    { id: 903, windowId: 2, windowType: 'normal', incognito: true, url: 'https://secret.example.com/a', title: 'Secret A', lastAccessed: 8998 },
+    { id: 904, windowId: 2, windowType: 'normal', incognito: true, url: 'https://secret.example.com/b', title: 'Secret B', lastAccessed: 8998 },
+    { id: 905, windowId: 1, windowType: 'popup', incognito: false, url: 'https://popup.example.com/', title: 'Popup', lastAccessed: 8997 },
+    { id: 906, windowId: 1, windowType: 'normal', incognito: false, url: '', pendingUrl: 'https://pending.example.com/', title: 'Pending', lastAccessed: 8000 }
+  ];
+  const incogItems = h.run(`getRecentTabsForSwitcher(__mixedTabs, 903, true)`);
+  assert.deepEqual(Array.from(incogItems, (item) => item.id), [903, 904]);
+
+  const normalFallbackItems = h.run(`
+    recentTabTracker.removeTab(1);
+    recentTabTracker.removeTab(2);
+    recentTabTracker.removeTab(3);
+    recentTabTracker.removeTab(4);
+    recentTabTracker.removeTab(5);
+    recentTabTracker.removeTab(6);
+    getRecentTabsForSwitcher(__mixedTabs, 906, false);
+  `);
+  assert.deepEqual(Array.from(normalFallbackItems, (item) => item.id), [906]);
+  assert.equal(normalFallbackItems[0].url, 'https://pending.example.com/');
+
+  // 4) No-tracker fallback helper validates lazily at 500 tabs without full URL parsing.
+  urlParseCount = 0;
+  const fallbackSelected = h.run(`selectRecentTabsFallbackLazily(__testTabs, 5, shouldTrackNormalSwitcherTab)`);
+  assert.deepEqual(Array.from(fallbackSelected, (item) => item.id), [1, 2, 3, 4, 5]);
+  assert.ok(urlParseCount <= 5, `expected <= 5 URL parses in lazy fallback, got ${urlParseCount}`);
+});
+
 
