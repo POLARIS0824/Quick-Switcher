@@ -9,6 +9,8 @@ const ROOT = path.join(__dirname, '..');
 const TOKENS_CSS = fs.readFileSync(path.join(ROOT, 'pages/theme-tokens.css'), 'utf8');
 const FOCUS_CSS = fs.readFileSync(path.join(ROOT, 'pages/focus.css'), 'utf8');
 const POPUP_HTML = fs.readFileSync(path.join(ROOT, 'pages/popup.html'), 'utf8');
+const PANEL_JS = fs.readFileSync(path.join(ROOT, 'content/panel.js'), 'utf8');
+const { PANEL_ACCENT_RGB_CHOICES } = require(path.join(ROOT, 'shared/settings.js'));
 
 function extractCustomProperties(cssText) {
   const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -180,4 +182,185 @@ test('popup #logs-count-badge does not use inline opacity to fade muted text', (
   const badgeMatch = POPUP_HTML.match(/<[^>]*id="logs-count-badge"[^>]*>/);
   assert.ok(badgeMatch, '#logs-count-badge element must exist in pages/popup.html');
   assert.doesNotMatch(badgeMatch[0], /opacity\s*:/i, '#logs-count-badge must not set inline opacity');
+});
+
+function mixSrgb(colorA, weightA, colorB) {
+  const a = typeof colorA === 'string' ? parseColor(colorA) : colorA;
+  const b = typeof colorB === 'string' ? parseColor(colorB) : colorB;
+  const wA = weightA;
+  const wB = 1 - wA;
+  return {
+    r: a.r * wA + b.r * wB,
+    g: a.g * wA + b.g * wB,
+    b: a.b * wA + b.b * wB,
+    a: 1
+  };
+}
+
+const NON_TEXT_CONTRAST_PAIRS = [
+  // Interactive control borders
+  { name: 'popup guide-btn border on popup bg', fg: '--color-accent-border', bg: '--color-bg-popup' },
+  { name: 'popup guide-btn border on tinted button bg', fg: '--color-accent-border', bg: ['--color-bg-popup', '--color-accent-tint'] },
+  { name: 'popup option border on section card', fg: '--color-control-border', bg: '--color-surface-section' },
+  { name: 'popup option border on option card bg', fg: '--color-control-border', bg: '--color-surface-card' },
+  { name: 'popup compact-select & log-btn border on section card', fg: '--color-control-border', bg: '--color-surface-section' },
+  { name: 'popup compact-select & log-btn border on input surface', fg: '--color-control-border', bg: '--color-surface-input' },
+
+  // Selected segmented pill boundary
+  { name: 'popup selected segmented-btn border on segmented-control track', fg: '--color-selected-border', bg: '--color-surface-control' },
+  { name: 'popup selected segmented-btn border on selected pill surface', fg: '--color-selected-border', bg: '--color-surface-selected' },
+
+  // Switch track & thumb
+  { name: 'popup unchecked switch track on section card', fg: '--color-switch-track', bg: '--color-surface-section' },
+  { name: 'popup checked switch track on section card', fg: '--color-switch-track-checked', bg: '--color-surface-section' },
+  { name: 'popup switch thumb on unchecked switch track', fg: '--color-switch-thumb', bg: '--color-switch-track' },
+  { name: 'popup switch thumb on checked switch track', fg: '--color-switch-thumb', bg: '--color-switch-track-checked' }
+];
+
+const ACCENT_SWATCH_TOKENS = [
+  '--accent-blue',
+  '--accent-violet',
+  '--accent-teal',
+  '--accent-orange',
+  '--accent-pink'
+];
+
+for (const mode of ['light', 'dark']) {
+  test(`WCAG 2.2 SC 1.4.11 (${mode} mode): popup non-text control, pill, and switch tokens meet >= 3.0:1`, () => {
+    const tokens = themeTokens[mode];
+    for (const pair of NON_TEXT_CONTRAST_PAIRS) {
+      const fgVal = tokens[pair.fg];
+      assert.ok(fgVal, `Missing non-text foreground token ${pair.fg} in ${mode} mode`);
+      const bg = resolveBackground(tokens, pair.bg);
+      const fg = compositeOver(fgVal, bg);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 3.0,
+        `${mode} mode "${pair.name}" (${pair.fg}=${fgVal}) failed 3.0:1: got ${ratio.toFixed(2)}:1`
+      );
+    }
+
+    // Selected option border uses --color-primary-bg in light mode and --color-accent-text in dark mode
+    const selectedOptionBorderToken = mode === 'dark' ? '--color-accent-text' : '--color-primary-bg';
+    const selectedOptionBorder = parseColor(tokens[selectedOptionBorderToken]);
+    const sectionBg = parseColor(tokens['--color-surface-section']);
+    const selectedOptionRatio = contrastRatio(selectedOptionBorder, sectionBg);
+    assert.ok(
+      selectedOptionRatio >= 3.0,
+      `${mode} mode selected .option border (${selectedOptionBorderToken}) vs --color-surface-section failed 3.0:1: got ${selectedOptionRatio.toFixed(2)}:1`
+    );
+  });
+
+  test(`WCAG 2.2 SC 1.4.11 (${mode} mode): all five accent swatches and checkmarks meet >= 3.0:1`, () => {
+    const tokens = themeTokens[mode];
+    const sectionBg = parseColor(tokens['--color-surface-section']);
+    const ringGap = parseColor(tokens['--color-swatch-ring-gap']);
+    const checkmarkColor = parseColor('#ffffff');
+
+    for (const swatchToken of ACCENT_SWATCH_TOKENS) {
+      const swatchVal = tokens[swatchToken];
+      assert.ok(swatchVal, `Missing swatch token ${swatchToken} in ${mode} mode`);
+      const swatch = parseColor(swatchVal);
+
+      const vsSection = contrastRatio(swatch, sectionBg);
+      assert.ok(
+        vsSection >= 3.0,
+        `${mode} mode swatch ${swatchToken}=${swatchVal} vs --color-surface-section failed 3.0:1: got ${vsSection.toFixed(2)}:1`
+      );
+
+      const vsCheckmark = contrastRatio(checkmarkColor, swatch);
+      assert.ok(
+        vsCheckmark >= 3.0,
+        `${mode} mode white checkmark on ${swatchToken}=${swatchVal} failed 3.0:1: got ${vsCheckmark.toFixed(2)}:1`
+      );
+
+      const vsRingGap = contrastRatio(swatch, ringGap);
+      assert.ok(
+        vsRingGap >= 3.0,
+        `${mode} mode selected ring ${swatchToken}=${swatchVal} vs --color-swatch-ring-gap failed 3.0:1: got ${vsRingGap.toFixed(2)}:1`
+      );
+    }
+  });
+}
+
+test('popup.html wires shared non-text contrast tokens to interactive controls', () => {
+  assert.match(POPUP_HTML, /\.guide-btn\s*\{[^}]*border:\s*1px solid var\(--color-accent-border\);/);
+  assert.match(POPUP_HTML, /\.slider:before\s*\{[^}]*background-color:\s*var\(--color-switch-thumb\);/);
+  assert.match(POPUP_HTML, /\.segmented-btn\[data-selected="true"\]\s*\{[^}]*border-color:\s*var\(--color-selected-border\);/);
+  assert.match(POPUP_HTML, /\.option\s*\{[^}]*border:\s*1px solid var\(--color-control-border\);/);
+  assert.match(POPUP_HTML, /select\.compact-select\s*\{[^}]*border:\s*1px solid var\(--color-control-border\);/);
+  assert.match(POPUP_HTML, /\.log-btn\s*\{[^}]*border:\s*1px solid var\(--color-control-border\);/);
+  assert.doesNotMatch(POPUP_HTML, /:root\s*\{[^}]*--accent-blue\s*:/, 'popup.html should reuse swatch tokens from theme-tokens.css');
+});
+
+test('WCAG 2.2 SC 1.4.11: content/panel.js active card borders meet >= 3.0:1 for all five accents in light and dark modes', () => {
+  const lightBlockMatch = PANEL_JS.match(/#\$\{PANEL_ID\}\s*\{([\s\S]*?)\n\s*\}/);
+  const darkBlockMatch = PANEL_JS.match(/#\$\{PANEL_ID\}\[data-theme="dark"\]\s*\{([\s\S]*?)\n\s*\}/);
+  assert.ok(lightBlockMatch, 'Could not locate light panel token block in content/panel.js');
+  assert.ok(darkBlockMatch, 'Could not locate dark panel token block in content/panel.js');
+
+  function parsePanelToken(block, name) {
+    const match = block.match(new RegExp(`${name}\\s*:\\s*([^;]+);`));
+    assert.ok(match, `Missing ${name} in content/panel.js`);
+    return match[1].trim();
+  }
+
+  const defaultAccentHex = parsePanelToken(lightBlockMatch[1], '--x-tab-switcher-accent');
+  const lightMixPct = parseFloat(parsePanelToken(lightBlockMatch[1], '--x-tab-switcher-active-border-mix')) / 100;
+  const lightMixBase = parseColor(parsePanelToken(lightBlockMatch[1], '--x-tab-switcher-active-border-base'));
+  const darkMixPct = parseFloat(parsePanelToken(darkBlockMatch[1], '--x-tab-switcher-active-border-mix')) / 100;
+  const darkMixBase = parseColor(parsePanelToken(darkBlockMatch[1], '--x-tab-switcher-active-border-base'));
+
+  // Verify active card rule consumes the calibrated tokens and no low-mix override remains
+  assert.match(
+    PANEL_JS,
+    /\.x-tab-switcher-card\[data-active="true"\]\s*\{[^}]*border-color:\s*color-mix\(in srgb,\s*var\(--x-tab-switcher-card-accent,\s*var\(--x-tab-switcher-accent\)\)\s*var\(--x-tab-switcher-active-border-mix\),\s*var\(--x-tab-switcher-active-border-base\)\);/
+  );
+  assert.doesNotMatch(
+    PANEL_JS,
+    /#\$\{PANEL_ID\}\[data-theme="dark"\]\s*\.x-tab-switcher-card\[data-active="true"\]\s*\{[^}]*border-color:/,
+    'Dark active card rule should inherit the calibrated border tokens instead of a low-opacity override'
+  );
+
+  const lightPanelSurface = parseColor('#f1f5f9');
+  const lightWhite = parseColor('#ffffff');
+  const darkPanelSurface = parseColor('#1e293b');
+  const darkPanelLow = parseColor('#080d18');
+
+  for (const [accentName, rgb] of Object.entries(PANEL_ACCENT_RGB_CHOICES)) {
+    const accentColor = rgb
+      ? { r: rgb[0], g: rgb[1], b: rgb[2], a: 1 }
+      : parseColor(defaultAccentHex);
+
+    const lightBorder = mixSrgb(accentColor, lightMixPct, lightMixBase);
+    const lightActiveCardBg = mixSrgb(accentColor, 0.16, lightWhite);
+    const lightVsPanel = contrastRatio(lightBorder, lightPanelSurface);
+    const lightVsCard = contrastRatio(lightBorder, lightActiveCardBg);
+    assert.ok(
+      lightVsPanel >= 3.0,
+      `panel light active border (${accentName}) vs light panel surface failed 3.0:1: got ${lightVsPanel.toFixed(2)}:1`
+    );
+    assert.ok(
+      lightVsCard >= 3.0,
+      `panel light active border (${accentName}) vs active card bg failed 3.0:1: got ${lightVsCard.toFixed(2)}:1`
+    );
+
+    const darkBorder = mixSrgb(accentColor, darkMixPct, darkMixBase);
+    const darkActiveCardBg = mixSrgb(accentColor, 0.18, darkPanelSurface);
+    const darkVsPanel = contrastRatio(darkBorder, darkPanelSurface);
+    const darkVsLow = contrastRatio(darkBorder, darkPanelLow);
+    const darkVsCard = contrastRatio(darkBorder, darkActiveCardBg);
+    assert.ok(
+      darkVsPanel >= 3.0,
+      `panel dark active border (${accentName}) vs dark panel surface failed 3.0:1: got ${darkVsPanel.toFixed(2)}:1`
+    );
+    assert.ok(
+      darkVsLow >= 3.0,
+      `panel dark active border (${accentName}) vs dark panel lower surface failed 3.0:1: got ${darkVsLow.toFixed(2)}:1`
+    );
+    assert.ok(
+      darkVsCard >= 3.0,
+      `panel dark active border (${accentName}) vs dark active card bg failed 3.0:1: got ${darkVsCard.toFixed(2)}:1`
+    );
+  }
 });

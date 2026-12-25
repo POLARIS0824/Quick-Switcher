@@ -14,6 +14,8 @@
   /* Borders */
   --color-border: #e2e8f0;
   --color-border-strong: #cbd5e1;
+  --color-control-border: #64748b;
+  --color-selected-border: #64748b;
 
   /* Text */
   --color-text-primary: #0f172a;
@@ -26,17 +28,25 @@
   --color-primary-bg-hover: #1d4ed8;
   --color-on-primary: #ffffff;
 
+  /* Accent swatches (WCAG 2.2 SC 1.4.11 >= 3:1 vs section surface and white checkmark) */
+  --accent-blue: #2563eb;
+  --accent-violet: #7c3aed;
+  --accent-teal: #0d9488;
+  --accent-orange: #ea580c;
+  --accent-pink: #db2777;
+
   /* Tints & borders */
   --color-accent-tint-subtle: rgba(37, 99, 235, 0.07);
   --color-accent-tint: rgba(37, 99, 235, 0.08);
   --color-accent-tint-hover: rgba(37, 99, 235, 0.16);
   --color-accent-glow: rgba(37, 99, 235, 0.12);
-  --color-accent-border: rgba(37, 99, 235, 0.2);
+  --color-accent-border: #2563eb;
   --color-accent-border-strong: rgba(37, 99, 235, 0.25);
 
-  /* Switch track */
-  --color-switch-track: #cbd5e1;
+  /* Switch track & thumb */
+  --color-switch-track: #64748b;
   --color-switch-track-checked: #2563eb;
+  --color-switch-thumb: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -54,6 +64,8 @@
     /* Borders */
     --color-border: #1e293b;
     --color-border-strong: #334155;
+    --color-control-border: #7b8ba1;
+    --color-selected-border: #94a3b8;
 
     /* Text */
     --color-text-primary: #f8fafc;
@@ -66,16 +78,21 @@
     --color-primary-bg-hover: #1d4ed8;
     --color-on-primary: #ffffff;
 
+    /* Accent swatches calibrated for dark section surface and white checkmark */
+    --accent-blue: #3b82f6;
+    --accent-violet: #8b5cf6;
+
     /* Tints & borders */
     --color-accent-tint-subtle: rgba(59, 130, 246, 0.14);
     --color-accent-tint: rgba(59, 130, 246, 0.14);
     --color-accent-tint-hover: rgba(59, 130, 246, 0.22);
     --color-accent-glow: rgba(59, 130, 246, 0.18);
-    --color-accent-border: rgba(59, 130, 246, 0.3);
+    --color-accent-border: #3b82f6;
     --color-accent-border-strong: rgba(59, 130, 246, 0.35);
 
-    /* Switch track */
-    --color-switch-track: #475569;
+    /* Switch track & thumb */
+    --color-switch-track: #708096;
     --color-switch-track-checked: #3b82f6;
+    --color-switch-thumb: #ffffff;
   }
 }
