@@ -1147,7 +1147,160 @@ function getOwnFaviconServiceUrl(pageUrl) {
   return `${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(resolved)}&size=32`;
 }
 
-function getRemoteFaviconFallbackUrl(tab) {
+function parseIpv4Octets(hostname) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!match) {
+    return null;
+  }
+  const octets = [
+    Number(match[1]),
+    Number(match[2]),
+    Number(match[3]),
+    Number(match[4])
+  ];
+  for (let i = 0; i < octets.length; i += 1) {
+    if (!Number.isInteger(octets[i]) || octets[i] < 0 || octets[i] > 255) {
+      return null;
+    }
+  }
+  return octets;
+}
+
+function isPrivateOrLoopbackIpv4(octets) {
+  if (!octets || octets.length !== 4) {
+    return true;
+  }
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) {
+    return true;
+  }
+  if (a === 169 && b === 254) {
+    return true;
+  }
+  if (a === 172 && b >= 16 && b <= 31) {
+    return true;
+  }
+  if (a === 192 && b === 168) {
+    return true;
+  }
+  if (a === 100 && b >= 64 && b <= 127) {
+    return true;
+  }
+  return false;
+}
+
+function parseIpv6Groups(rawAddress) {
+  let addr = String(rawAddress || '').trim().toLowerCase();
+  if (addr.startsWith('[') && addr.endsWith(']')) {
+    addr = addr.slice(1, -1);
+  }
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx !== -1) {
+    addr = addr.slice(0, zoneIdx);
+  }
+  if (!addr) {
+    return null;
+  }
+  // Normalize embedded IPv4 tail (e.g. ::ffff:127.0.0.1) into two 16-bit hex groups.
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const ipv4 = parseIpv4Octets(addr.slice(lastColon + 1));
+    if (!ipv4) {
+      return null;
+    }
+    const hi = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const lo = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const parts = addr.split('::');
+  if (parts.length > 2) {
+    return null;
+  }
+  const parseSide = (side) => {
+    if (!side) {
+      return [];
+    }
+    const tokens = side.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!/^[0-9a-f]{1,4}$/.test(tokens[i])) {
+        return null;
+      }
+      out.push(parseInt(tokens[i], 16));
+    }
+    return out;
+  };
+  const left = parseSide(parts[0]);
+  const right = parts.length === 2 ? parseSide(parts[1]) : [];
+  if (!left || !right) {
+    return null;
+  }
+  if (parts.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) {
+    return null;
+  }
+  return left.concat(new Array(missing).fill(0), right);
+}
+
+function isPrivateOrLoopbackIpv6(rawAddress) {
+  const groups = parseIpv6Groups(rawAddress);
+  if (!groups) {
+    return true;
+  }
+  const isAllZeroPrefix5 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0;
+  // Unspecified (::) and loopback (::1)
+  if (isAllZeroPrefix5 && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) {
+    return true;
+  }
+  // Unique local fc00::/7
+  if ((groups[0] & 0xfe00) === 0xfc00) {
+    return true;
+  }
+  // Link-local fe80::/10
+  if ((groups[0] & 0xffc0) === 0xfe80) {
+    return true;
+  }
+  // Reject all IPv4-mapped IPv6 literals (::ffff:0:0/96)
+  if (isAllZeroPrefix5 && groups[5] === 0xffff) {
+    return true;
+  }
+  // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
+  if (isAllZeroPrefix5 && groups[5] === 0) {
+    const octets = [
+      (groups[6] >> 8) & 0xff,
+      groups[6] & 0xff,
+      (groups[7] >> 8) & 0xff,
+      groups[7] & 0xff
+    ];
+    if (isPrivateOrLoopbackIpv4(octets)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPrivateOrLoopbackHostname(hostname) {
+  const normalized = String(hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!normalized) {
+    return true;
+  }
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) {
+    return true;
+  }
+  if ((normalized.startsWith('[') && normalized.endsWith(']')) || normalized.includes(':')) {
+    return isPrivateOrLoopbackIpv6(normalized);
+  }
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) {
+    return isPrivateOrLoopbackIpv4(ipv4);
+  }
+  return false;
+}
+
+function getRemoteFaviconFallbackUrl(tab, pageUrl) {
   if (!tab || tab.incognito === true || typeof tab.favIconUrl !== 'string') {
     return '';
   }
@@ -1155,12 +1308,34 @@ function getRemoteFaviconFallbackUrl(tab) {
   if (!raw || raw.startsWith('data:image/')) {
     return '';
   }
+  const resolvedTabUrl = String(pageUrl || getResolvedTabUrl(tab) || '').trim();
+  if (!resolvedTabUrl) {
+    return '';
+  }
   try {
-    const protocol = String(new URL(raw).protocol || '').toLowerCase();
-    if (protocol !== 'http:' && protocol !== 'https:') {
+    const tabParsed = new URL(resolvedTabUrl);
+    const tabProtocol = String(tabParsed.protocol || '').toLowerCase();
+    if ((tabProtocol !== 'http:' && tabProtocol !== 'https:') || !tabParsed.origin || tabParsed.origin === 'null') {
       return '';
     }
-    return raw;
+    const favParsed = new URL(raw);
+    const favProtocol = String(favParsed.protocol || '').toLowerCase();
+    if (favProtocol !== 'http:' && favProtocol !== 'https:') {
+      return '';
+    }
+    if (favParsed.username || favParsed.password) {
+      return '';
+    }
+    if (tabProtocol === 'https:' && favProtocol !== 'https:') {
+      return '';
+    }
+    if (favParsed.origin !== tabParsed.origin) {
+      return '';
+    }
+    if (isPrivateOrLoopbackHostname(favParsed.hostname)) {
+      return '';
+    }
+    return favParsed.href;
   } catch (error) {
     return '';
   }
@@ -1197,7 +1372,9 @@ function arrayBufferToBase64(buffer) {
   if (!buffer || !buffer.byteLength || typeof btoa !== 'function') {
     return '';
   }
-  const bytes = new Uint8Array(buffer);
+  const bytes = ArrayBuffer.isView(buffer)
+    ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+    : new Uint8Array(buffer);
   if (!bytes.length || bytes.length > FAVICON_MAX_BYTES) {
     return '';
   }
@@ -1263,7 +1440,81 @@ function sniffFaviconMimeType(bytes, rawContentType) {
   if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<body')) {
     return '';
   }
-  return 'image/png';
+  return '';
+}
+
+async function readResponseBytesWithLimit(response, maxBytes, controller) {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (!step || step.done) {
+          break;
+        }
+        const value = step.value;
+        if (!value) {
+          continue;
+        }
+        const chunk = ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : new Uint8Array(value);
+        if (!chunk.byteLength) {
+          continue;
+        }
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          if (typeof reader.cancel === 'function') {
+            try {
+              await Promise.resolve(reader.cancel()).catch(() => {});
+            } catch (cancelError) {
+              // Ignore cancel errors.
+            }
+          }
+          if (controller) {
+            try {
+              controller.abort();
+            } catch (abortError) {
+              // Ignore abort errors.
+            }
+          }
+          return null;
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      if (typeof reader.releaseLock === 'function') {
+        try {
+          reader.releaseLock();
+        } catch (releaseError) {
+          // Ignore releaseLock errors.
+        }
+      }
+    }
+    if (!totalBytes) {
+      return null;
+    }
+    if (chunks.length === 1) {
+      return chunks[0];
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      combined.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    return combined;
+  }
+  if (typeof response.arrayBuffer === 'function') {
+    const buffer = await response.arrayBuffer();
+    if (!buffer || !buffer.byteLength || buffer.byteLength > maxBytes) {
+      return null;
+    }
+    return new Uint8Array(buffer);
+  }
+  return null;
 }
 
 async function fetchFaviconResult(url, options) {
@@ -1276,7 +1527,7 @@ async function fetchFaviconResult(url, options) {
   try {
     let fetchOptions;
     if (opts && opts.remote === true) {
-      fetchOptions = { credentials: 'omit' };
+      fetchOptions = { credentials: 'omit', redirect: 'error' };
       if (typeof AbortController === 'function') {
         controller = new AbortController();
         fetchOptions.signal = controller.signal;
@@ -1293,22 +1544,46 @@ async function fetchFaviconResult(url, options) {
       }
     }
     const response = fetchOptions ? await fetch(url, fetchOptions) : await fetch(url);
-    if (!response || !response.ok || typeof response.arrayBuffer !== 'function') {
+    const hasReadableBody = Boolean(response && response.body && typeof response.body.getReader === 'function');
+    const hasArrayBuffer = Boolean(response && typeof response.arrayBuffer === 'function');
+    if (!response || !response.ok || (!hasReadableBody && !hasArrayBuffer)) {
       return { dataUrl: '', rawContentType: '' };
     }
     const rawContentType = response.headers && typeof response.headers.get === 'function'
       ? String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
       : '';
-    const buffer = await response.arrayBuffer();
-    if (!buffer || !buffer.byteLength || buffer.byteLength > FAVICON_MAX_BYTES) {
+    const rawContentLength = response.headers && typeof response.headers.get === 'function'
+      ? String(response.headers.get('content-length') || '').trim()
+      : '';
+    if (rawContentLength) {
+      const parsedLength = Number(rawContentLength);
+      if (Number.isFinite(parsedLength) && parsedLength > FAVICON_MAX_BYTES) {
+        if (response.body && typeof response.body.cancel === 'function') {
+          try {
+            Promise.resolve(response.body.cancel()).catch(() => {});
+          } catch (cancelError) {
+            // Ignore cancel errors.
+          }
+        }
+        if (controller) {
+          try {
+            controller.abort();
+          } catch (abortError) {
+            // Ignore abort errors.
+          }
+        }
+        return { dataUrl: '', rawContentType };
+      }
+    }
+    const bytes = await readResponseBytesWithLimit(response, FAVICON_MAX_BYTES, controller);
+    if (!bytes || !bytes.byteLength || bytes.byteLength > FAVICON_MAX_BYTES) {
       return { dataUrl: '', rawContentType };
     }
-    const bytes = new Uint8Array(buffer);
     const mimeType = sniffFaviconMimeType(bytes, rawContentType);
     if (!mimeType) {
       return { dataUrl: '', rawContentType };
     }
-    const base64 = arrayBufferToBase64(buffer);
+    const base64 = arrayBufferToBase64(bytes);
     if (!base64) {
       return { dataUrl: '', rawContentType };
     }
@@ -1403,7 +1678,7 @@ function getSwitcherFaviconFetchTarget(tab, url) {
     return null;
   }
   const serviceUrl = getOwnFaviconServiceUrl(resolved);
-  const fallbackFetchUrl = getRemoteFaviconFallbackUrl(tab);
+  const fallbackFetchUrl = getRemoteFaviconFallbackUrl(tab, resolved);
   if (!serviceUrl && !fallbackFetchUrl) {
     return null;
   }
