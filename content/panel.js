@@ -566,6 +566,70 @@
     return getSwitcherLuminance(rgb) < 0.42 ? 'dark' : 'light';
   }
 
+  function isYouTubeDomain() {
+    const hostname = String(
+      (window && window.location && window.location.hostname) || ''
+    ).trim().toLowerCase().replace(/\.+$/, '');
+    return hostname === 'youtube.com' ||
+      hostname.endsWith('.youtube.com') ||
+      hostname === 'youtube-nocookie.com' ||
+      hostname.endsWith('.youtube-nocookie.com');
+  }
+
+  function hasYouTubeDarkRoot(body) {
+    const bodyChildren = body && body.children;
+    if (bodyChildren && typeof bodyChildren.length === 'number') {
+      for (let i = 0; i < bodyChildren.length; i += 1) {
+        const child = bodyChildren[i];
+        const tagName = child && child.tagName ? String(child.tagName).toUpperCase() : '';
+        if ((tagName === 'YTD-APP' || tagName === 'YTM-APP') &&
+            typeof child.hasAttribute === 'function' &&
+            child.hasAttribute('dark')) {
+          return true;
+        }
+      }
+    }
+    if (isYouTubeDomain() && typeof document.querySelector === 'function') {
+      return Boolean(document.querySelector('ytd-app[dark], ytm-app[dark]'));
+    }
+    return false;
+  }
+
+  function findHeadThemeMetas() {
+    const head = document.head;
+    if (!head) {
+      return { themeColorMeta: null, colorSchemeMeta: null };
+    }
+    let themeColorMeta = null;
+    let colorSchemeMeta = null;
+    const headChildren = head.children;
+    if (headChildren && typeof headChildren.length === 'number') {
+      for (let i = 0; i < headChildren.length; i += 1) {
+        const child = headChildren[i];
+        if (!child || String(child.tagName || '').toUpperCase() !== 'META') {
+          continue;
+        }
+        const name = typeof child.getAttribute === 'function'
+          ? String(child.getAttribute('name') || '').trim().toLowerCase()
+          : '';
+        if (!themeColorMeta && name === 'theme-color') {
+          themeColorMeta = child;
+        } else if (!colorSchemeMeta && name === 'color-scheme') {
+          colorSchemeMeta = child;
+        }
+        if (themeColorMeta && colorSchemeMeta) {
+          break;
+        }
+      }
+      return { themeColorMeta, colorSchemeMeta };
+    }
+    if (typeof head.querySelector === 'function') {
+      themeColorMeta = head.querySelector('meta[name="theme-color"]');
+      colorSchemeMeta = head.querySelector('meta[name="color-scheme"]');
+    }
+    return { themeColorMeta, colorSchemeMeta };
+  }
+
   function detectSwitcherPageTheme() {
     const docEl = document.documentElement;
     const body = document.body;
@@ -616,8 +680,7 @@
         return 'light';
       }
     }
-    const youtubeDarkRoot = document.querySelector('ytd-app[dark], ytm-app[dark]');
-    if (youtubeDarkRoot) {
+    if (hasYouTubeDarkRoot(body)) {
       return 'dark';
     }
     const classTokens = [
@@ -640,16 +703,19 @@
         return 'light';
       }
     }
-    const bodyStyle = body ? window.getComputedStyle(body) : null;
-    const docStyle = window.getComputedStyle(docEl);
-    const bgColor = bodyStyle && themeFromSwitcherColor(bodyStyle.backgroundColor)
-      ? bodyStyle.backgroundColor
-      : docStyle.backgroundColor;
-    const backgroundTheme = themeFromSwitcherColor(bgColor);
-    if (backgroundTheme) {
-      return backgroundTheme;
+    if (body) {
+      const bodyStyle = window.getComputedStyle(body);
+      const bodyTheme = bodyStyle ? themeFromSwitcherColor(bodyStyle.backgroundColor) : null;
+      if (bodyTheme) {
+        return bodyTheme;
+      }
     }
-    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    const docStyle = window.getComputedStyle(docEl);
+    const docBgTheme = docStyle ? themeFromSwitcherColor(docStyle.backgroundColor) : null;
+    if (docBgTheme) {
+      return docBgTheme;
+    }
+    const { themeColorMeta, colorSchemeMeta } = findHeadThemeMetas();
     if (themeColorMeta) {
       const themeColor = String(themeColorMeta.getAttribute('content') || '').trim();
       const theme = themeFromSwitcherColor(themeColor);
@@ -657,7 +723,6 @@
         return theme;
       }
     }
-    const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
     if (colorSchemeMeta) {
       const metaContent = String(colorSchemeMeta.getAttribute('content') || '').toLowerCase();
       if (metaContent.includes('dark') && !metaContent.includes('light')) {
@@ -667,7 +732,7 @@
         return 'light';
       }
     }
-    const schemeValue = (window.getComputedStyle(docEl).colorScheme || '').toLowerCase();
+    const schemeValue = (docStyle && docStyle.colorScheme ? docStyle.colorScheme : '').toLowerCase();
     if (schemeValue.includes('dark') && !schemeValue.includes('light')) {
       return 'dark';
     }
@@ -698,8 +763,16 @@
       return;
     }
     const resolved = resolveSwitcherTheme(themeOverride);
-    panel.setAttribute('data-theme', resolved);
-    panel.style.setProperty('color-scheme', resolved);
+    if (panel.getAttribute('data-theme') !== resolved) {
+      panel.setAttribute('data-theme', resolved);
+    }
+    if (panel.style && typeof panel.style.getPropertyValue === 'function') {
+      if (String(panel.style.getPropertyValue('color-scheme') || '').trim().toLowerCase() !== resolved) {
+        panel.style.setProperty('color-scheme', resolved);
+      }
+    } else if (panel.style && typeof panel.style.setProperty === 'function') {
+      panel.style.setProperty('color-scheme', resolved);
+    }
   }
 
   function createSwitcherThemeController(panel, themeOverride) {
@@ -783,7 +856,6 @@
           attributeFilter: ['name', 'content', 'media']
         });
       }
-      schedulePageThemeSync();
     }
 
     function removeThemeMediaListener() {
@@ -819,8 +891,10 @@
       started = true;
       destroyed = false;
       refreshSwitcherTheme();
-      startPageThemeObserver();
-      installThemeMediaListener();
+      if (themeOverride !== 'light' && themeOverride !== 'dark') {
+        startPageThemeObserver();
+        installThemeMediaListener();
+      }
     }
 
     function destroy() {
