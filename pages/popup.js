@@ -159,25 +159,38 @@
     if (guideBtn) {
       guideBtn.title = strings.guideBtnText;
     }
-    accentSwatches.forEach((swatch) => {
-      const value = swatch.dataset.value;
-      const label = strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)];
-      swatch.title = label;
-      swatch.setAttribute('aria-label', label);
-      if (typeof swatch.querySelector === 'function') {
-        const labelText = swatch.querySelector('.swatch-label-text');
-        if (labelText) {
-          labelText.textContent = label;
+    const getAccentLabel = (value) => (
+      value ? strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)] : ''
+    );
+    if (PAGE_A11Y && typeof PAGE_A11Y.syncColorSwatchLabels === 'function') {
+      PAGE_A11Y.syncColorSwatchLabels({
+        swatches: accentSwatches,
+        radios: accentRadios,
+        getLabel: getAccentLabel
+      });
+    } else {
+      accentSwatches.forEach((swatch) => {
+        const label = getAccentLabel(swatch.dataset.value);
+        if (label) {
+          swatch.title = label;
+          if (typeof swatch.querySelector === 'function') {
+            const labelText = swatch.querySelector('.swatch-label-text');
+            if (labelText) {
+              labelText.textContent = label;
+            }
+          }
         }
-      }
-    });
-    accentRadios.forEach((radio) => {
-      const value = radio.value;
-      const label = strings['accent' + value.charAt(0).toUpperCase() + value.slice(1)];
-      if (label) {
-        radio.setAttribute('aria-label', label);
-      }
-    });
+        if (typeof swatch.removeAttribute === 'function') {
+          swatch.removeAttribute('aria-label');
+        }
+      });
+      accentRadios.forEach((radio) => {
+        const label = getAccentLabel(radio.value);
+        if (label) {
+          radio.setAttribute('aria-label', label);
+        }
+      });
+    }
   }
 
   renderLocalizedText('auto');

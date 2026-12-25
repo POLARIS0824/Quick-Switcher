@@ -10,12 +10,22 @@ function popup(clipboard, language = 'en', getClipboard, configureChrome) {
     if (!elements.has(id)) elements.set(id, {
       textContent: '', value: '', dataset: {}, listeners: new Map(),
       addEventListener(type, fn) { this.listeners.set(type, fn); },
-      setAttribute(name, value) { this[name] = value; }
+      setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; }
     });
     return elements.get(id);
   }
   const swatches = ['default', 'violet', 'teal', 'orange', 'pink'].map(value => {
-    const element = getElement('swatch-' + value); element.dataset.value = value; return element;
+    const element = getElement('swatch-' + value);
+    const labelText = getElement('swatch-text-' + value);
+    element.dataset.value = value;
+    element.querySelector = selector => selector === '.swatch-label-text' ? labelText : null;
+    return element;
+  });
+  const radios = ['default', 'violet', 'teal', 'orange', 'pink'].map(value => {
+    const radio = getElement('radio-' + value);
+    radio.value = value;
+    return radio;
   });
   const navigator = { language, clipboard };
   if (getClipboard) Object.defineProperty(navigator, 'clipboard', { get: getClipboard });
@@ -23,7 +33,11 @@ function popup(clipboard, language = 'en', getClipboard, configureChrome) {
     storage: { sync: { get: (keys, cb) => cb({}) } } };
   if (configureChrome) configureChrome(chrome);
   const context = vm.createContext({ navigator, URL, console, setTimeout: () => 1, clearTimeout() {},
-    document: { getElementById: getElement, querySelectorAll: selector => selector.includes('color-swatch') ? swatches : [] },
+    document: {
+      getElementById: getElement,
+      querySelectorAll: selector => selector.includes('color-swatch') ? swatches
+        : selector.includes('panelAccent') ? radios : []
+    },
     chrome
   });
   for (const file of ['background/debug-logs.js', 'pages/popup.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
@@ -32,7 +46,7 @@ function popup(clipboard, language = 'en', getClipboard, configureChrome) {
     for (let i = 0; i < 20; i++) await Promise.resolve();
     return getElement('status').textContent;
   }
-  return { getElement, swatches, copy: () => click('copy-logs-btn'), clear: () => click('clear-logs-btn') };
+  return { getElement, swatches, radios, copy: () => click('copy-logs-btn'), clear: () => click('clear-logs-btn') };
 }
 
 for (const failure of ['response', 'missing-response', 'lastError', 'throw']) {
@@ -92,6 +106,13 @@ test('English popup provides translated guide and accessible swatch labels', () 
   const p = popup(undefined);
   assert.equal(p.getElement('guide-btn').title, 'Guide');
   assert.equal(p.swatches[0].title, 'Default blue');
-  assert.equal(p.swatches[0]['aria-label'], 'Default blue');
-  assert.ok(p.swatches.every(swatch => swatch.title && swatch.title === swatch['aria-label']));
+  assert.equal(p.swatches[0].querySelector('.swatch-label-text').textContent, 'Default blue');
+  assert.equal(p.swatches[0]['aria-label'], undefined);
+  assert.equal(p.radios[0]['aria-label'], 'Default blue');
+  assert.ok(p.swatches.every((swatch, idx) =>
+    swatch.title &&
+    swatch.querySelector('.swatch-label-text').textContent === swatch.title &&
+    swatch['aria-label'] === undefined &&
+    p.radios[idx]['aria-label'] === swatch.title
+  ));
 });

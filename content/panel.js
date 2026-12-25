@@ -2004,6 +2004,17 @@
     panel.id = options.panelId;
     panel.setAttribute('role', 'region');
     panel.setAttribute('aria-label', options.ariaLabel);
+    if (options.lang) {
+      const pageA11y = typeof globalThis !== 'undefined' && globalThis.QuickSwitchPageA11y
+        ? globalThis.QuickSwitchPageA11y
+        : (win && win.QuickSwitchPageA11y ? win.QuickSwitchPageA11y : null);
+      if (pageA11y && typeof pageA11y.applyElementLang === 'function') {
+        pageA11y.applyElementLang(panel, options.lang);
+      } else {
+        const panelLang = options.lang === 'zh' || options.lang === 'zh-CN' ? 'zh-CN' : 'en';
+        panel.setAttribute('lang', panelLang);
+      }
+    }
     panel.tabIndex = -1;
     panel.dataset.visible = 'false';
     panel.style.setProperty('--x-tab-count', String(Math.max(1, Math.min(5, tabs.length))));
@@ -2133,6 +2144,7 @@
       tabs,
       selectedIndex,
       showCloseButton: context.showCloseButton !== false,
+      lang: locale,
       ariaLabel: getMessage('tab_switcher_title', 'Recent tabs'),
       sanitizeText,
       getHostLabel,
