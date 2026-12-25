@@ -125,12 +125,19 @@ function isBrowserInternalUrl(url) {
     lower.startsWith('about:');
 }
 
+const CHROME_EXTENSION_URL_PREFIX = 'chrome-extension://';
+
 function isOwnExtensionPageUrl(url) {
   if (!url || !chrome || !chrome.runtime || !chrome.runtime.id) {
     return false;
   }
+  const normalizedUrl = typeof url === 'string' ? url.trim() : String(url).trim();
+  if (!normalizedUrl ||
+      normalizedUrl.slice(0, CHROME_EXTENSION_URL_PREFIX.length).toLowerCase() !== CHROME_EXTENSION_URL_PREFIX) {
+    return false;
+  }
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(normalizedUrl);
     return parsed.protocol === 'chrome-extension:' && parsed.hostname === chrome.runtime.id;
   } catch (error) {
     return false;
@@ -1950,26 +1957,84 @@ function normalizeSwitcherTabForPayload(tab, currentTabId) {
   };
 }
 
+function selectRecentTabsFallbackLazily(tabs, limit, shouldIncludeTab) {
+  const requestedLimit = Number.isFinite(Number(limit)) && Number(limit) > 0
+    ? Math.floor(Number(limit))
+    : 0;
+  if (!requestedLimit || !Array.isArray(tabs) || tabs.length === 0) {
+    return [];
+  }
+  const heap = [];
+  for (let index = 0; index < tabs.length; index += 1) {
+    const tab = tabs[index];
+    if (tab && typeof tab.id === 'number') {
+      heap.push({
+        tab,
+        lastAccessed: Number(tab.lastAccessed) || 0,
+        index
+      });
+    }
+  }
+  const isHigherPriority = (a, b) => (
+    a.lastAccessed !== b.lastAccessed
+      ? a.lastAccessed > b.lastAccessed
+      : a.index < b.index
+  );
+  const siftDown = (startIndex) => {
+    const length = heap.length;
+    let index = startIndex;
+    while (true) {
+      const left = (index << 1) + 1;
+      const right = left + 1;
+      let best = index;
+      if (left < length && isHigherPriority(heap[left], heap[best])) {
+        best = left;
+      }
+      if (right < length && isHigherPriority(heap[right], heap[best])) {
+        best = right;
+      }
+      if (best === index) {
+        break;
+      }
+      const tmp = heap[index];
+      heap[index] = heap[best];
+      heap[best] = tmp;
+      index = best;
+    }
+  };
+  for (let i = (heap.length >> 1) - 1; i >= 0; i -= 1) {
+    siftDown(i);
+  }
+  const selected = [];
+  while (selected.length < requestedLimit && heap.length > 0) {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length > 0) {
+      heap[0] = last;
+      siftDown(0);
+    }
+    if (!shouldIncludeTab(top.tab)) {
+      continue;
+    }
+    selected.push(top.tab);
+  }
+  return selected;
+}
+
 function getRecentTabsForSwitcher(tabList, currentTabId, isIncognito) {
   const targetIncognito = Boolean(isIncognito);
-  const normalizedTabs = (Array.isArray(tabList) ? tabList : [])
-    .filter((tab) => Boolean(tab && tab.incognito) === targetIncognito)
-    .map((tab) => ({
-      ...tab,
-      url: getResolvedTabUrl(tab)
-    }))
-    .filter(shouldTrackSwitcherTab);
+  const tabs = Array.isArray(tabList) ? tabList : [];
   const tracker = targetIncognito ? incognitoRecentTabTracker : recentTabTracker;
   if (tracker && typeof tracker.getRecentTabs === 'function') {
     return tracker
-      .getRecentTabs(normalizedTabs, { limit: panelTabCountCache })
+      .getRecentTabs(tabs, { limit: panelTabCountCache })
       .map((tab) => normalizeSwitcherTabForPayload(tab, currentTabId))
       .filter(Boolean);
   }
-  return normalizedTabs
-    .slice()
-    .sort((a, b) => (Number(b.lastAccessed) || 0) - (Number(a.lastAccessed) || 0))
-    .slice(0, panelTabCountCache)
+  const shouldIncludeTab = targetIncognito
+    ? shouldTrackIncognitoSwitcherTab
+    : shouldTrackNormalSwitcherTab;
+  return selectRecentTabsFallbackLazily(tabs, panelTabCountCache, shouldIncludeTab)
     .map((tab) => normalizeSwitcherTabForPayload(tab, currentTabId))
     .filter(Boolean);
 }
