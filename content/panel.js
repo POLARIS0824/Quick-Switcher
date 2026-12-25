@@ -284,13 +284,15 @@
       tab_switcher_title: 'Recent tabs',
       tab_switcher_untitled: 'Untitled',
       tab_switcher_favicon_alt: 'Site icon',
-      tab_switcher_close_tab: 'Close tab'
+      tab_switcher_close_tab: 'Close tab',
+      tab_switcher_close_tab_named: 'Close tab: {title}'
     }),
     zh: Object.freeze({
       tab_switcher_title: '最近使用的标签页',
       tab_switcher_untitled: '无标题',
       tab_switcher_favicon_alt: '站点图标',
-      tab_switcher_close_tab: '关闭标签页'
+      tab_switcher_close_tab: '关闭标签页',
+      tab_switcher_close_tab_named: '关闭标签页：{title}'
     })
   });
   const INLINE_PLACEHOLDER_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">'
@@ -1719,7 +1721,11 @@
         const closeBtn = doc.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'x-tab-switcher-close-btn';
-        const closeLabel = options.getMessage('tab_switcher_close_tab', 'Close tab');
+        closeBtn.tabIndex = isActive ? 0 : -1;
+        const closeTemplate = options.getMessage('tab_switcher_close_tab_named', 'Close tab: {title}');
+        const closeLabel = closeTemplate.includes('{title}')
+          ? closeTemplate.replace('{title}', () => title)
+          : `${closeTemplate}: ${title}`;
         closeBtn.setAttribute('aria-label', closeLabel);
         closeBtn.title = closeLabel;
         closeBtn.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16" width="10" height="10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"></line><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"></line></svg>';
@@ -1786,6 +1792,10 @@
             selectBtn.removeAttribute('aria-current');
           }
         }
+        const closeBtn = getCloseButton(card);
+        if (closeBtn) {
+          closeBtn.tabIndex = active ? 0 : -1;
+        }
       });
     }
 
@@ -1811,6 +1821,21 @@
           return true;
         }
         return focusElementSafely(panel);
+      },
+      focusActiveCloseButton() {
+        if (destroyed || !panel) {
+          return false;
+        }
+        const cards = getButtons();
+        const activeCard = cards[selectedIndex] || cards[0] || null;
+        if (!activeCard || (activeCard.dataset && activeCard.dataset.removing === 'true')) {
+          return false;
+        }
+        const closeBtn = getCloseButton(activeCard);
+        if (closeBtn && focusElementSafely(closeBtn)) {
+          return true;
+        }
+        return false;
       },
       reveal() {
         if (destroyed || !panel) {
@@ -2191,6 +2216,9 @@
     function renderSelection(focusOptions) {
       tabSwitcherView.updateSelection(selectedIndex);
       if (focusOptions && focusOptions.focus === true) {
+        if (focusOptions.target === 'close' && tabSwitcherView.focusActiveCloseButton()) {
+          return;
+        }
         tabSwitcherView.focusActiveTarget();
       }
     }
@@ -2274,7 +2302,7 @@
       host.dataset.closing = 'true';
       disarmLocalKeyObserver();
       detachSwitcherEventListeners();
-      if (closeReason === 'escape') {
+      if (closeReason === 'escape' || closeReason === 'empty') {
         restorePreviousFocus();
       }
       notifyBackgroundPanelClosed(closeReason);
@@ -2354,12 +2382,12 @@
       return true;
     }
 
-    function selectByOffset(offset) {
+    function selectByOffset(offset, focusTarget) {
       if (didStartClosing || didRequestSwitch) {
         return;
       }
       selectedIndex = clampSelectedIndex(selectedIndex + offset, tabs.length);
-      renderSelection({ focus: true });
+      renderSelection({ focus: true, target: focusTarget || 'select' });
     }
 
     function selectByRow(direction) {
@@ -2531,13 +2559,44 @@
       event.stopPropagation();
     }
 
+    function hasElementClass(element, className) {
+      if (!element) {
+        return false;
+      }
+      if (element.classList && typeof element.classList.contains === 'function') {
+        return element.classList.contains(className);
+      }
+      return Boolean(element.className && String(element.className).split(/\s+/).includes(className));
+    }
+
     function handleKeydown(event) {
       if (!event || event.isTrusted !== true) {
         return;
       }
       if (event.key === 'Tab') {
         stopHandledKeyEvent(event);
-        selectByOffset(event.shiftKey ? -1 : 1);
+        if (didStartClosing || didRequestSwitch) {
+          return;
+        }
+        const activeShadowEl = shadow && shadow.activeElement ? shadow.activeElement : null;
+        const focusedCard = activeShadowEl ? activeShadowEl.parentNode : null;
+        const isFocusedCardRemoving = Boolean(
+          focusedCard && focusedCard.dataset && focusedCard.dataset.removing === 'true'
+        );
+        if (event.shiftKey) {
+          if (hasElementClass(activeShadowEl, 'x-tab-switcher-close-btn') && !isFocusedCardRemoving) {
+            tabSwitcherView.focusActiveTarget();
+            return;
+          }
+          selectByOffset(-1, 'close');
+          return;
+        }
+        if (hasElementClass(activeShadowEl, 'x-tab-switcher-select-btn') &&
+            !isFocusedCardRemoving &&
+            tabSwitcherView.focusActiveCloseButton()) {
+          return;
+        }
+        selectByOffset(1);
         return;
       }
       if (isTabSwitcherShortcutTriggerEvent(shortcut, event)) {
@@ -2574,15 +2633,26 @@
       if (event.key === 'Enter') {
         stopHandledKeyEvent(event);
         const activeShadowEl = shadow && shadow.activeElement ? shadow.activeElement : null;
-        if (activeShadowEl && activeShadowEl.className && String(activeShadowEl.className).includes('x-tab-switcher-close-btn')) {
+        if (hasElementClass(activeShadowEl, 'x-tab-switcher-close-btn')) {
           const targetIndex = tabSwitcherView.buttons.indexOf(activeShadowEl.parentNode);
           if (targetIndex !== -1) {
             closeTabAtIndex(targetIndex);
-            return;
           }
+          return;
         }
         switchToSelected();
         return;
+      }
+      if (event.key === ' ' || event.key === 'Spacebar') {
+        const activeShadowEl = shadow && shadow.activeElement ? shadow.activeElement : null;
+        if (hasElementClass(activeShadowEl, 'x-tab-switcher-close-btn')) {
+          stopHandledKeyEvent(event);
+          const targetIndex = tabSwitcherView.buttons.indexOf(activeShadowEl.parentNode);
+          if (targetIndex !== -1) {
+            closeTabAtIndex(targetIndex);
+          }
+          return;
+        }
       }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         stopHandledKeyEvent(event);
