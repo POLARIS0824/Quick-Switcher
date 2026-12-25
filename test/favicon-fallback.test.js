@@ -615,3 +615,361 @@ test('partial async favicon hydration updates resolved tabs while keeping failed
   assert.equal(h.run('getCachedFaviconDataUrl')('https://good.test/'), '', 'non-empty favIconUrl invalidates stale cache entry');
 });
 
+test('getRemoteFaviconFallbackUrl restricts remote fallback to same-origin public URLs and rejects loopback/private/link-local hosts', async () => {
+  const h = createBackgroundHarness();
+  await h.flush();
+  const getRemote = h.run('getRemoteFaviconFallbackUrl');
+
+  // Valid same-origin public URLs are allowed.
+  assert.equal(
+    getRemote({ url: 'https://public.example/app/page', favIconUrl: 'https://public.example/favicon.ico' }),
+    'https://public.example/favicon.ico'
+  );
+  assert.equal(
+    getRemote({ url: 'http://public.example/page', favIconUrl: 'http://public.example/icon.png' }),
+    'http://public.example/icon.png'
+  );
+  assert.equal(
+    getRemote({ url: 'https://172.15.0.1/page', favIconUrl: 'https://172.15.0.1/favicon.ico' }),
+    'https://172.15.0.1/favicon.ico',
+    'public IPv4 just outside 172.16.0.0/12 is allowed on same origin'
+  );
+  assert.equal(
+    getRemote({ url: 'https://172.32.0.1/page', favIconUrl: 'https://172.32.0.1/favicon.ico' }),
+    'https://172.32.0.1/favicon.ico',
+    'public IPv4 just above 172.16.0.0/12 is allowed on same origin'
+  );
+
+  // Cross-origin, protocol downgrade, and embedded credentials are rejected.
+  const rejectedCrossOriginCases = [
+    { url: 'https://public.example/', favIconUrl: 'https://other.example/favicon.ico' },
+    { url: 'https://public.example/', favIconUrl: 'https://cdn.public.example/favicon.ico' },
+    { url: 'https://public.example/', favIconUrl: 'https://public.example:8443/favicon.ico' },
+    { url: 'https://public.example/', favIconUrl: 'http://public.example/favicon.ico' },
+    { url: 'https://public.example/', favIconUrl: 'https://user:pass@public.example/favicon.ico' },
+    { url: 'https://public.example/', favIconUrl: 'javascript:alert(1)' },
+    { url: 'https://public.example/', favIconUrl: 'file:///etc/passwd' },
+    { url: 'https://public.example/', favIconUrl: 'data:image/png;base64,AAAA' },
+    { url: 'https://public.example/', favIconUrl: 'https://public.example/favicon.ico', incognito: true }
+  ];
+  for (const tab of rejectedCrossOriginCases) {
+    assert.equal(getRemote(tab), '', `expected rejected remote URL for ${tab.url} -> ${tab.favIconUrl}`);
+  }
+
+  // Loopback, RFC1918 private, link-local, unspecified, IPv6 local, and IPv4-mapped IPv6 hosts are rejected
+  // both cross-origin and same-origin.
+  const blockedHosts = [
+    'http://localhost/favicon.ico',
+    'http://localhost./favicon.ico',
+    'http://admin.localhost:8080/favicon.ico',
+    'http://127.0.0.1/favicon.ico',
+    'http://127.255.255.254:9000/favicon.ico',
+    'http://10.0.0.1/favicon.ico',
+    'http://172.16.0.1/favicon.ico',
+    'http://172.31.255.254/favicon.ico',
+    'http://192.168.1.1/favicon.ico',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://0.0.0.0/favicon.ico',
+    'http://[::1]/favicon.ico',
+    'http://[::]/favicon.ico',
+    'http://[fc00::1]/favicon.ico',
+    'http://[fd12:3456::1]/favicon.ico',
+    'http://[fe80::1]/favicon.ico',
+    'http://[::ffff:127.0.0.1]/favicon.ico',
+    'http://[::ffff:169.254.169.254]/favicon.ico',
+    'http://[::ffff:10.0.0.1]/favicon.ico',
+    'http://[0:0:0:0:0:ffff:192.168.0.1]/favicon.ico'
+  ];
+  for (const blockedUrl of blockedHosts) {
+    assert.equal(
+      getRemote({ url: 'https://untrusted-site.test/', favIconUrl: blockedUrl }),
+      '',
+      `cross-origin blocked host rejected: ${blockedUrl}`
+    );
+    assert.equal(
+      getRemote({ url: blockedUrl, favIconUrl: blockedUrl }),
+      '',
+      `same-origin private/loopback host rejected: ${blockedUrl}`
+    );
+  }
+});
+
+test('fetchFaviconResult sets redirect:error on remote fetches and enforces Content-Length and streaming 256 KiB caps', async () => {
+  const seenInits = [];
+  let contentLengthBodyRead = false;
+  let contentLengthBodyCanceled = false;
+  let streamChunksRead = 0;
+  let streamCanceled = false;
+  let abortCalled = false;
+
+  const h = createBackgroundHarness({
+    fetch: async (url, init) => {
+      const urlStr = String(url);
+      seenInits.push({ url: urlStr, init });
+      if (init && init.signal) {
+        init.signal.addEventListener('abort', () => {
+          abortCalled = true;
+        });
+      }
+      if (urlStr === 'https://cap.test/content-length-too-large') {
+        return {
+          ok: true,
+          headers: {
+            get: (k) => {
+              const lower = String(k).toLowerCase();
+              if (lower === 'content-type') return 'image/png';
+              if (lower === 'content-length') return String(300 * 1024);
+              return null;
+            }
+          },
+          body: {
+            cancel: () => { contentLengthBodyCanceled = true; return Promise.resolve(); },
+            getReader: () => ({
+              read: async () => {
+                contentLengthBodyRead = true;
+                return { done: true };
+              }
+            })
+          },
+          arrayBuffer: async () => {
+            contentLengthBodyRead = true;
+            return new ArrayBuffer(300 * 1024);
+          }
+        };
+      }
+      if (urlStr === 'https://cap.test/chunked-too-large') {
+        // 8 chunks x 64 KiB = 512 KiB; limit is 256 KiB (4 chunks).
+        // Reading must stop immediately on chunk 5 (320 KiB) without reading chunks 6..8.
+        const chunk = new Uint8Array(64 * 1024);
+        chunk.set([0x89, 0x50, 0x4E, 0x47], 0);
+        return {
+          ok: true,
+          headers: {
+            get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null)
+          },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (streamChunksRead >= 8) {
+                  return { done: true };
+                }
+                streamChunksRead += 1;
+                return { done: false, value: chunk };
+              },
+              cancel: () => {
+                streamCanceled = true;
+                return Promise.resolve();
+              },
+              releaseLock() {}
+            })
+          }
+        };
+      }
+      if (urlStr === 'https://cap.test/chunked-valid') {
+        const chunks = [
+          Uint8Array.from([0x89, 0x50, 0x4E, 0x47]),
+          Uint8Array.from([0x0D, 0x0A, 0x1A, 0x0A])
+        ];
+        let idx = 0;
+        return {
+          ok: true,
+          headers: { get: () => null },
+          body: {
+            getReader: () => ({
+              read: async () => (idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true }),
+              cancel: () => Promise.resolve(),
+              releaseLock() {}
+            })
+          }
+        };
+      }
+      if (urlStr === 'https://cap.test/arraybuffer-too-large') {
+        return {
+          ok: true,
+          headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+          arrayBuffer: async () => new ArrayBuffer(256 * 1024 + 1)
+        };
+      }
+      throw new Error('unexpected url: ' + urlStr);
+    }
+  });
+  h.context.AbortController = AbortController;
+  await h.flush();
+
+  const fetchAsDataUrl = h.run('fetchFaviconAsDataUrl');
+
+  // 1. Content-Length > 256 KiB rejected before reading body.
+  assert.equal(await fetchAsDataUrl('https://cap.test/content-length-too-large', { remote: true }), '');
+  assert.equal(contentLengthBodyRead, false, 'must not read body when Content-Length exceeds 256 KiB');
+  assert.equal(contentLengthBodyCanceled, true, 'cancels body stream when Content-Length exceeds 256 KiB');
+  assert.equal(seenInits[0].init.credentials, 'omit');
+  assert.equal(seenInits[0].init.redirect, 'error');
+
+  // 2. Chunked stream exceeding 256 KiB stops immediately, cancels reader, and aborts controller.
+  abortCalled = false;
+  assert.equal(await fetchAsDataUrl('https://cap.test/chunked-too-large', { remote: true }), '');
+  assert.equal(streamChunksRead, 5, 'stops reading as soon as accumulated bytes exceed 256 KiB');
+  assert.equal(streamCanceled, true, 'cancels stream reader when byte cap is exceeded');
+  assert.equal(abortCalled, true, 'aborts fetch controller when byte cap is exceeded');
+
+  // 3. Valid multi-chunk stream under cap succeeds and sniffs PNG magic bytes.
+  assert.match(await fetchAsDataUrl('https://cap.test/chunked-valid', { remote: true }), /^data:image\/png;base64,/);
+
+  // 4. Fallback path without response.body still enforces 256 KiB cap.
+  assert.equal(await fetchAsDataUrl('https://cap.test/arraybuffer-too-large', { remote: true }), '');
+});
+
+test('sniffFaviconMimeType fails closed on unknown application/octet-stream and headerless plaintext bodies', async () => {
+  const payloads = {
+    'https://spoof.test/octet': {
+      ct: 'application/octet-stream',
+      bytes: Uint8Array.from(Buffer.from('internal secret plaintext response', 'utf8'))
+    },
+    'https://spoof.test/binary': {
+      ct: 'binary/octet-stream',
+      bytes: Uint8Array.from([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+    },
+    'https://spoof.test/headerless': {
+      ct: '',
+      bytes: Uint8Array.from(Buffer.from('{"token":"secret"}', 'utf8'))
+    }
+  };
+  const h = createBackgroundHarness({
+    fetch: async (url) => {
+      const entry = payloads[String(url)];
+      return {
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? entry.ct : null) },
+        arrayBuffer: async () => entry.bytes.buffer
+      };
+    }
+  });
+  await h.flush();
+
+  const fetchAsDataUrl = h.run('fetchFaviconAsDataUrl');
+  assert.equal(await fetchAsDataUrl('https://spoof.test/octet', { remote: true }), '',
+    'rejects plaintext application/octet-stream instead of spoofing image/png');
+  assert.equal(await fetchAsDataUrl('https://spoof.test/binary', { remote: true }), '',
+    'rejects unknown binary/octet-stream instead of spoofing image/png');
+  assert.equal(await fetchAsDataUrl('https://spoof.test/headerless', { remote: true }), '',
+    'rejects headerless non-image payload instead of spoofing image/png');
+});
+
+test('end-to-end loopback canary verification: blocks direct SSRF, 302 redirect SSRF, oversized streaming, and octet-stream spoofing', async () => {
+  const http = require('node:http');
+  const hits = {
+    directCanary: 0,
+    redirectHop: 0,
+    redirectCanary: 0,
+    oversized: 0,
+    nonImage: 0
+  };
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ssrf-direct-canary') {
+      hits.directCanary += 1;
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+      return;
+    }
+    if (req.url === '/redirect-hop') {
+      hits.redirectHop += 1;
+      res.writeHead(302, { Location: '/ssrf-redirect-canary' });
+      res.end();
+      return;
+    }
+    if (req.url === '/ssrf-redirect-canary') {
+      hits.redirectCanary += 1;
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+      return;
+    }
+    if (req.url === '/oversized-body') {
+      hits.oversized += 1;
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      const chunk = Buffer.alloc(64 * 1024, 0x41);
+      chunk[0] = 0x89; chunk[1] = 0x50; chunk[2] = 0x4E; chunk[3] = 0x47;
+      for (let i = 0; i < 8; i += 1) {
+        res.write(chunk);
+      }
+      res.end();
+      return;
+    }
+    if (req.url === '/non-image-octet-stream') {
+      hits.nonImage += 1;
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end('TOP_SECRET_INTERNAL_RESPONSE');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const defaultGlobeBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 99, 99, 99, 99]);
+    const tabs = [
+      { id: 501, windowId: 1, active: true, status: 'complete', url: 'https://untrusted-site.test/?fresh=1', favIconUrl: `${base}/ssrf-direct-canary` },
+      { id: 502, windowId: 1, active: false, status: 'complete', url: 'https://untrusted-site.test/?fresh=2', favIconUrl: `${base}/redirect-hop` },
+      { id: 503, windowId: 1, active: false, status: 'complete', url: 'https://untrusted-site.test/?fresh=3', favIconUrl: `${base}/oversized-body` },
+      { id: 504, windowId: 1, active: false, status: 'complete', url: 'https://untrusted-site.test/?fresh=4', favIconUrl: `${base}/non-image-octet-stream` }
+    ];
+    const hybridFetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/_favicon/')) {
+        return {
+          ok: true,
+          headers: { get: () => null },
+          arrayBuffer: async () => defaultGlobeBytes.buffer
+        };
+      }
+      return globalThis.fetch(url, init);
+    };
+    const { h, getCard } = setupIntegratedFaviconHarness(tabs, hybridFetch);
+    h.context.AbortController = AbortController;
+    await h.flush();
+
+    h.chrome.commands.onCommand.emit('show-tab-switcher');
+    await h.flush();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await h.flush();
+
+    // Cross-origin untrusted tabs never reach the local 127.0.0.1 server at all.
+    assert.equal(hits.directCanary, 0, 'direct loopback SSRF canary receives 0 hits');
+    assert.equal(hits.redirectHop, 0, 'cross-origin redirect hop receives 0 hits');
+    assert.equal(hits.redirectCanary, 0, 'redirect loopback SSRF canary receives 0 hits');
+    assert.equal(hits.oversized, 0, 'cross-origin oversized endpoint receives 0 hits');
+    assert.equal(hits.nonImage, 0, 'cross-origin non-image endpoint receives 0 hits');
+
+    // Also verify defense-in-depth directly on fetchFaviconAsDataUrl(..., { remote: true })
+    // against the live HTTP server for redirects, oversized streaming, and octet-stream spoofing.
+    const fetchAsDataUrl = h.run('fetchFaviconAsDataUrl');
+
+    assert.equal(await fetchAsDataUrl(`${base}/redirect-hop`, { remote: true }), '',
+      '302 redirect is rejected with redirect:error');
+    assert.equal(hits.redirectCanary, 0, '302 redirect target is never fetched');
+
+    assert.equal(await fetchAsDataUrl(`${base}/oversized-body`, { remote: true }), '',
+      '512 KiB chunked response is rejected by streaming byte cap');
+
+    assert.equal(await fetchAsDataUrl(`${base}/non-image-octet-stream`, { remote: true }), '',
+      'plaintext application/octet-stream is not hydrated as data:image/png');
+
+    const defaultGlobeDataUrl = `data:image/png;base64,${Buffer.from(defaultGlobeBytes).toString('base64')}`;
+    const canaryPngDataUrl = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).toString('base64')}`;
+    for (const tab of tabs) {
+      const card = getCard(tab.id);
+      assert.ok(card, `card ${tab.id} rendered`);
+      const src = card.querySelector('.x-tab-switcher-title-favicon').src;
+      assert.notEqual(src, canaryPngDataUrl, `tab ${tab.id} must never hydrate loopback canary PNG`);
+      assert.equal(src, defaultGlobeDataUrl, `tab ${tab.id} stays on local _favicon/ response without remote SSRF hydration`);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+
