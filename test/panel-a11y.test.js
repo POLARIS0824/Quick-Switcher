@@ -300,3 +300,54 @@ test('panel CSS defines two-color focus-visible rings for light/dark themes, rem
   assert.match(css, /\.x-tab-switcher-card:focus-within \.x-tab-switcher-close-btn/);
   assert.match(css, /\.x-tab-switcher-close-btn:focus-visible/);
 });
+
+test('panel root sets BCP 47 lang attribute in both fallback mode and with QuickSwitchPageA11y', () => {
+  // 1. Host-page fallback (without shared/page-a11y.js loaded): zh -> zh-CN, en -> en
+  const { page: zhPage } = createFocusAwareEnv();
+  const zhRes = zhPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'zh'
+  });
+  assert.equal(zhRes.ok, true);
+  const zhHost = zhPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const zhPanel = zhHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(zhPanel.getAttribute('lang'), 'zh-CN');
+
+  const { page: enPage } = createFocusAwareEnv();
+  const enRes = enPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'en'
+  });
+  assert.equal(enRes.ok, true);
+  const enHost = enPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const enPanel = enHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(enPanel.getAttribute('lang'), 'en');
+
+  // 2. Extension-page mode (with QuickSwitchPageA11y present): delegates to applyElementLang
+  const { page: helperPage } = createFocusAwareEnv();
+  const helperCalls = [];
+  helperPage.sandbox.QuickSwitchPageA11y = {
+    applyElementLang(el, lang) {
+      helperCalls.push({ id: el && el.id, lang });
+      const resolved = lang === 'zh' ? 'zh-CN' : 'en';
+      el.setAttribute('lang', resolved);
+      return resolved;
+    }
+  };
+  helperPage.sandbox.window.QuickSwitchPageA11y = helperPage.sandbox.QuickSwitchPageA11y;
+
+  const helperRes = helperPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'zh'
+  });
+  assert.equal(helperRes.ok, true);
+  const helperHost = helperPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const helperPanel = helperHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(helperCalls.length, 1);
+  assert.equal(helperCalls[0].id, PANEL_ID);
+  assert.equal(helperCalls[0].lang, 'zh');
+  assert.equal(helperPanel.getAttribute('lang'), 'zh-CN');
+});

@@ -124,9 +124,13 @@
     }
     .switch input {
       opacity: 0;
-      width: 0;
-      height: 0;
       position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      z-index: 1;
+      cursor: pointer;
     }
     .slider {
       position: absolute;
@@ -475,20 +479,20 @@
     <div class="card-section">
       <div class="switch-row">
         <label for="enabled" class="switch-label" id="enabled-label"></label>
-        <label class="switch">
+        <span class="switch">
           <input type="checkbox" id="enabled">
           <span class="slider"></span>
-        </label>
+        </span>
       </div>
       <div class="switch-row">
         <div class="switch-text-col">
           <label for="showCloseButton" class="switch-label" id="show-close-button-label"></label>
           <span class="switch-desc" id="show-close-button-desc"></span>
         </div>
-        <label class="switch">
-          <input type="checkbox" id="showCloseButton">
+        <span class="switch">
+          <input type="checkbox" id="showCloseButton" aria-describedby="show-close-button-desc">
           <span class="slider"></span>
-        </label>
+        </span>
       </div>
     </div>
 

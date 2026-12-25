@@ -23,6 +23,36 @@
     return resolveEffectiveLocale(uiLanguage, navigatorLanguage) === 'zh' ? 'zh-CN' : 'en';
   }
 
+  function normalizeLangInput(uiLanguage) {
+    if (typeof uiLanguage !== 'string') {
+      return uiLanguage;
+    }
+    const normalized = uiLanguage.trim().toLowerCase();
+    if (normalized === 'zh' || normalized.startsWith('zh-')) {
+      return 'zh';
+    }
+    if (normalized === 'en' || normalized.startsWith('en-')) {
+      return 'en';
+    }
+    return uiLanguage;
+  }
+
+  function applyElementLang(element, uiLanguage, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const navLang = typeof opts.navigatorLanguage === 'string'
+      ? opts.navigatorLanguage
+      : (root && root.navigator && typeof root.navigator.language === 'string' ? root.navigator.language : '');
+    const lang = resolveDocumentLang(normalizeLangInput(uiLanguage), navLang);
+    if (element) {
+      if (typeof element.setAttribute === 'function') {
+        element.setAttribute('lang', lang);
+      } else {
+        element.lang = lang;
+      }
+    }
+    return lang;
+  }
+
   function applyDocumentLang(uiLanguage, options) {
     const opts = options && typeof options === 'object' ? options : {};
     const doc = opts.document || (root && root.document ? root.document : null);
@@ -124,6 +154,87 @@
       : Object.entries(buttonsByValue);
     entries.forEach(([value, button]) => {
       setToggleButtonPressed(button, value === activeValue);
+    });
+  }
+
+  function syncLanguageSwitchGroup(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const groupEl = opts.groupEl || null;
+    const buttonsByLang = opts.buttonsByLang && typeof opts.buttonsByLang === 'object'
+      ? opts.buttonsByLang
+      : {};
+    const navLang = typeof opts.navigatorLanguage === 'string'
+      ? opts.navigatorLanguage
+      : (root && root.navigator && typeof root.navigator.language === 'string' ? root.navigator.language : '');
+    const activeLocale = resolveEffectiveLocale(normalizeLangInput(opts.activeLang), navLang);
+
+    syncToggleGroup(buttonsByLang, activeLocale);
+
+    const entries = buttonsByLang instanceof Map
+      ? Array.from(buttonsByLang.entries())
+      : Object.entries(buttonsByLang);
+    entries.forEach(([locale, button]) => {
+      if (button) {
+        applyElementLang(button, locale, { navigatorLanguage: navLang });
+      }
+    });
+
+    const labels = opts.groupLabels && typeof opts.groupLabels === 'object'
+      ? opts.groupLabels
+      : { zh: '语言切换', en: 'Language Selector' };
+    const groupLabel = typeof opts.groupLabel === 'string' && opts.groupLabel
+      ? opts.groupLabel
+      : (labels[activeLocale] || labels.en || 'Language Selector');
+    if (groupEl && typeof groupEl.setAttribute === 'function' && groupLabel) {
+      groupEl.setAttribute('aria-label', groupLabel);
+    }
+
+    return {
+      activeLocale,
+      lang: resolveDocumentLang(activeLocale, navLang),
+      groupLabel
+    };
+  }
+
+  function syncColorSwatchLabels(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const swatches = opts.swatches ? Array.from(opts.swatches) : [];
+    const radios = opts.radios ? Array.from(opts.radios) : [];
+    const getLabel = typeof opts.getLabel === 'function'
+      ? opts.getLabel
+      : (value) => (opts.labels && typeof opts.labels === 'object' ? opts.labels[value] : '');
+
+    swatches.forEach((swatch) => {
+      if (!swatch) {
+        return;
+      }
+      const value = swatch.dataset && typeof swatch.dataset.value === 'string'
+        ? swatch.dataset.value
+        : (typeof swatch.getAttribute === 'function' ? swatch.getAttribute('data-value') : '');
+      const label = value ? getLabel(value) : '';
+      if (label) {
+        swatch.title = label;
+        if (typeof swatch.querySelector === 'function') {
+          const labelText = swatch.querySelector('.swatch-label-text');
+          if (labelText) {
+            labelText.textContent = label;
+          }
+        }
+      }
+      if (typeof swatch.removeAttribute === 'function') {
+        swatch.removeAttribute('aria-label');
+      }
+    });
+
+    radios.forEach((radio) => {
+      if (!radio) {
+        return;
+      }
+      const value = typeof radio.value === 'string' ? radio.value : '';
+      const label = value ? getLabel(value) : '';
+      if (label && typeof radio.setAttribute === 'function') {
+        radio.setAttribute('aria-label', label);
+      }
     });
   }
 
@@ -251,10 +362,13 @@
   return Object.freeze({
     resolveEffectiveLocale,
     resolveDocumentLang,
+    applyElementLang,
     applyDocumentLang,
     syncDocumentLang,
     setToggleButtonPressed,
     syncToggleGroup,
+    syncLanguageSwitchGroup,
+    syncColorSwatchLabels,
     createStatusAnnouncer
   });
 });
