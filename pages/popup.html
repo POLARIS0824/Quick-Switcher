@@ -11,6 +11,7 @@
     }
     body {
       width: 328px;
+      max-width: 100%;
       margin: 0;
       padding: 14px 16px 12px;
       font: 13px/1.5 system-ui, "Segoe UI", -apple-system, sans-serif;
@@ -19,8 +20,10 @@
     }
     header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
       margin-bottom: 3px;
     }
     .header-left {
@@ -109,6 +112,7 @@
       display: flex;
       flex-direction: column;
       gap: 1px;
+      min-width: 0;
     }
     .switch-desc {
       font-size: 11px;
@@ -168,6 +172,7 @@
     }
     .setting-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -357,6 +362,7 @@
     }
     .log-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -407,6 +413,7 @@
     }
     footer {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
