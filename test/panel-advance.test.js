@@ -3,6 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const PANEL_CORE = require('../content/panel.js');
+const { setupPanelTestEnvironment } = require('./helpers/panel-harness');
+
+const HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
+const UNTRUSTED_ADVANCE_EVENT = '_quickswitch_tab_switcher_advance_command_2026_unique_';
 
 test('module loads in Node without touching window/document', () => {
   assert.equal(typeof globalThis.window, 'undefined');
@@ -180,4 +184,165 @@ test('calculateNextRowIndex finds center column in centered 6-card layout (5 + 1
 
   assert.equal(PANEL_CORE.calculateNextRowIndex(5, -1, 6), 2);
 });
+
+function wireDocumentEvents(mockDoc) {
+  const docListeners = new Map();
+  mockDoc.addEventListener = (type, listener, useCapture) => {
+    if (!docListeners.has(type)) {
+      docListeners.set(type, []);
+    }
+    docListeners.get(type).push({ listener, useCapture });
+  };
+  mockDoc.removeEventListener = (type, listener) => {
+    const list = docListeners.get(type);
+    if (list) {
+      const idx = list.findIndex((item) => item.listener === listener);
+      if (idx !== -1) list.splice(idx, 1);
+    }
+  };
+  mockDoc.dispatchEvent = (event) => {
+    const list = docListeners.get(event && event.type);
+    if (list) {
+      list.slice().forEach(({ listener }) => listener(event));
+    }
+  };
+  return docListeners;
+}
+
+function getActiveTabId(host) {
+  const selected = host.shadowRoot
+    .querySelectorAll('.x-tab-switcher-card')
+    .find((card) => card.dataset.active === 'true');
+  return selected ? selected.dataset.tabId : null;
+}
+
+test('synthetic untrusted advance DOM event on document cannot hijack tab selection', () => {
+  const sentMessages = [];
+  const { sandbox, rootEl, mockWindow, mockDoc } = setupPanelTestEnvironment((msg, cb) => {
+    sentMessages.push(msg);
+    if (cb) cb({ ok: true });
+  });
+  const docListeners = wireDocumentEvents(mockDoc);
+
+  const tabs = [
+    { id: 101, title: 'Tab 101', url: 'https://example.com/101' },
+    { id: 102, title: 'Tab 102', url: 'https://example.com/102' },
+    { id: 103, title: 'Tab 103', url: 'https://example.com/103' }
+  ];
+
+  const openResult = sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs,
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(openResult.ok, true);
+
+  const host = rootEl.children.find((c) => c.id === HOST_ID);
+  assert.ok(host, 'panel host should be mounted');
+  assert.equal(getActiveTabId(host), '101');
+  assert.equal((docListeners.get(UNTRUSTED_ADVANCE_EVENT) || []).length, 0);
+
+  // Page script in MAIN world dispatches synthetic advance event on document
+  mockDoc.dispatchEvent({
+    type: UNTRUSTED_ADVANCE_EVENT,
+    isTrusted: false,
+    detail: { offset: 1 }
+  });
+
+  // Active selection must remain on tab 101
+  assert.equal(getActiveTabId(host), '101');
+
+  // Releasing Alt commits the originally selected tab (101) and cleans up listeners
+  mockWindow.dispatchWindowEvent({
+    type: 'keyup',
+    key: 'Alt',
+    isTrusted: true,
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {}
+  });
+
+  const switchMsg = sentMessages.find((m) => m && m.action === 'switchToTab');
+  assert.ok(switchMsg, 'switchToTab message should be sent on Alt keyup');
+  assert.equal(switchMsg.tabId, 101);
+  assert.equal((docListeners.get('visibilitychange') || []).length, 0);
+});
+
+test('legitimate isolated-world advances via host._quickswitchTabSwitcherAdvance continue working', () => {
+  const sentMessages = [];
+  const { sandbox, rootEl, mockWindow, mockDoc } = setupPanelTestEnvironment((msg, cb) => {
+    sentMessages.push(msg);
+    if (cb) cb({ ok: true });
+  });
+  wireDocumentEvents(mockDoc);
+
+  const tabs = [
+    { id: 101, title: 'Tab 101', url: 'https://example.com/101' },
+    { id: 102, title: 'Tab 102', url: 'https://example.com/102' },
+    { id: 103, title: 'Tab 103', url: 'https://example.com/103' }
+  ];
+
+  const openResult = sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs,
+    selectedIndex: 0,
+    shortcut: 'Alt+Q',
+    suppressInitialShortcutAdvance: true
+  });
+  assert.equal(openResult.ok, true);
+
+  const host = rootEl.children.find((c) => c.id === HOST_ID);
+  assert.ok(host, 'panel host should be mounted');
+  assert.equal(getActiveTabId(host), '101');
+
+  // Direct isolated-world advance via host._quickswitchTabSwitcherAdvance
+  assert.equal(host._quickswitchTabSwitcherAdvance(), true);
+  assert.equal(getActiveTabId(host), '102');
+
+  // Initial shortcut suppression was cleared by the external advance, so trusted Alt+Q advances again
+  mockWindow.dispatchWindowEvent({
+    type: 'keydown',
+    key: 'q',
+    code: 'KeyQ',
+    altKey: true,
+    isTrusted: true,
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {}
+  });
+  assert.equal(getActiveTabId(host), '103');
+
+  // Runtime message advanceOpenTabSwitcherFromCommand wraps back to tab 101
+  const msgResult = sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_({
+    action: 'advanceOpenTabSwitcherFromCommand',
+    offset: 1
+  });
+  assert.equal(msgResult.ok, true);
+  assert.equal(msgResult.advanced, true);
+  assert.equal(getActiveTabId(host), '101');
+
+  // advanceOnExisting path advances to tab 102
+  const existingResult = sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs,
+    selectedIndex: 0,
+    shortcut: 'Alt+Q',
+    advanceOnExisting: true
+  });
+  assert.equal(existingResult.ok, true);
+  assert.equal(getActiveTabId(host), '102');
+
+  // Releasing Alt commits tab 102
+  mockWindow.dispatchWindowEvent({
+    type: 'keyup',
+    key: 'Alt',
+    isTrusted: true,
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {}
+  });
+
+  const switchMsg = sentMessages.find((m) => m && m.action === 'switchToTab');
+  assert.ok(switchMsg, 'switchToTab message should be sent on Alt keyup');
+  assert.equal(switchMsg.tabId, 102);
+});
+
 
