@@ -868,10 +868,16 @@ function normalizeTabSwitcherHostOkResponse(response) {
 }
 
 function normalizeTabSwitcherCommitResponse(response) {
-  if (!response || response.ok !== true || typeof response.committed !== 'boolean') {
+  if (!response || typeof response.committed !== 'boolean') {
     return null;
   }
-  return response.committed === true;
+  if (response.ok === true) {
+    return response.committed === true;
+  }
+  if (response.ok === false && response.committed === false) {
+    return false;
+  }
+  return null;
 }
 
 function normalizeOpenTabSwitcherStateResponse(response) {
@@ -2625,6 +2631,7 @@ function commitOpenTabSwitcherInWindow(windowId, source) {
       if (didCommit === true) {
         activePanelSessionByHostTabId.delete(hostTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(hostTab.id);
+        sessionCoordinator.recordWindowSettled([windowId, hostTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([windowId, hostTab.windowId, ...clearedWinIds]);
       }
       return didCommit === true;
@@ -2634,20 +2641,29 @@ function commitOpenTabSwitcherInWindow(windowId, source) {
     .then((hostTab) => finishCommit(hostTab));
   const knownHostTabId = tabSwitcherHostTabIdByWindowId.get(windowId);
   if (typeof knownHostTabId !== 'number') {
+    if (sessionCoordinator.hasRecentlySettledWindow(windowId)) {
+      return Promise.resolve(false);
+    }
     return findAndCommit().catch(() => false);
   }
   return getTabForTabSwitcherCommit(knownHostTabId)
-    .then((hostTab) => finishCommit(hostTab))
-    .then((didCommit) => {
+    .then((hostTab) => finishCommit(hostTab).then((didCommit) => ({ hostTab, didCommit })))
+    .then(({ hostTab, didCommit }) => {
       if (didCommit === true) {
         return true;
       }
+      const clearedWinIds = sessionCoordinator.clearHostForTabId(knownHostTabId);
       if (tabSwitcherHostTabIdByWindowId.get(windowId) === knownHostTabId) {
         tabSwitcherHostTabIdByWindowId.delete(windowId);
       }
-      return findAndCommit();
+      sessionCoordinator.recordWindowSettled([
+        windowId,
+        hostTab && hostTab.windowId,
+        ...clearedWinIds
+      ]);
+      return false;
     })
-    .catch(() => findAndCommit().catch(() => false));
+    .catch(() => false);
 }
 
 function getConfiguredTabSwitcherShortcut(callback) {
@@ -2764,11 +2780,18 @@ function armTabSwitcherShortcutReleaseObservers(activeTab, shortcut, commandStar
   if (!keys.length) {
     return;
   }
-  const message = {
+  const baseMessage = {
     action: 'armTabSwitcherShortcutRelease',
     keys,
     commandStartedAt: Number(commandStartedAt) || 0
   };
+  const isActiveHost = Boolean(
+    activeTab &&
+    hostTab &&
+    typeof activeTab.id === 'number' &&
+    typeof hostTab.id === 'number' &&
+    activeTab.id === hostTab.id
+  );
   const uniqueTargets = [];
   const seenIds = new Set();
   [activeTab, hostTab].forEach((candidate) => {
@@ -2783,7 +2806,11 @@ function armTabSwitcherShortcutReleaseObservers(activeTab, shortcut, commandStar
   ].filter((id) => typeof id === 'number');
   sessionCoordinator.recordArmedTabs(windowIds, uniqueTargets);
   uniqueTargets.forEach((target) => {
-    armTabSwitcherShortcutReleaseObserverOnTab(target, message);
+    const bufferedOnly = isActiveHost && target.id === hostTab.id;
+    armTabSwitcherShortcutReleaseObserverOnTab(target, {
+      ...baseMessage,
+      bufferedOnly
+    });
   });
 }
 
@@ -3828,6 +3855,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       const senderTab = sender && sender.tab ? sender.tab : null;
       if (senderTab && typeof senderTab.windowId === 'number') {
         const clearedWinIds = sessionCoordinator.clearHostForWindow(senderTab.windowId);
+        sessionCoordinator.recordWindowSettled([senderTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, request.windowId, ...clearedWinIds]);
       }
       if (senderTab && typeof senderTab.id === 'number') {
@@ -3912,6 +3940,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       if (senderTab && typeof senderTab.id === 'number') {
         activePanelSessionByHostTabId.delete(senderTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(senderTab.id);
+        sessionCoordinator.recordWindowSettled([senderTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, ...clearedWinIds]);
         borrowedOrigin = sessionCoordinator.consumeBorrowedOrigin(senderTab.id);
       }
