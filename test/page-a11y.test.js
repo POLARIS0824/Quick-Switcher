@@ -524,6 +524,13 @@ test('HTML pages enforce landmarks, heading hierarchy, native radios, target siz
     '.switch input must cover the full toggle track so mouse/touch clicks still toggle the checkbox'
   );
   assert.doesNotMatch(popupHtml, /<label[^>]*class="color-swatch"[^>]*aria-label=/i, '<label class="color-swatch"> must not carry prohibited aria-label');
+  assert.match(popupHtml, /\bbody\s*\{[^}]*width:\s*328px;[^}]*max-width:\s*100%;/s, 'popup body must keep 328px width and cap at max-width: 100% for 320px reflow');
+  assert.match(popupHtml, /\bheader\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup header must wrap on narrow viewports');
+  assert.match(popupHtml, /\bheader\s*\{[^}]*gap:\s*6px;/s, 'popup header must define gap: 6px when wrapping');
+  assert.match(popupHtml, /\.setting-row\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup .setting-row must wrap on narrow viewports');
+  assert.match(popupHtml, /\.log-row\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup .log-row must wrap on narrow viewports');
+  assert.match(popupHtml, /\bfooter\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup footer must wrap on narrow viewports');
+  assert.match(popupHtml, /\.switch-text-col\s*\{[^}]*min-width:\s*0;/s, 'popup .switch-text-col must set min-width: 0 so labels wrap cleanly');
 
   // Onboarding assertions
   assert.equal((onboardingHtml.match(/<main\b/g) || []).length, 1, 'onboarding must have exactly one <main> landmark');
