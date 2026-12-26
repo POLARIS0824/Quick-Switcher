@@ -260,6 +260,7 @@
   }
 
   const HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
+  const HOST_STATE_KEY = '_quickswitchTabSwitcherHostState_2026_unique_';
   const PANEL_ID = '_quickswitch_tab_switcher_panel_2026_unique_';
   const PANEL_CORE = globalThis.QuickSwitchPanelCore || {};
   const clampSelectedIndex = PANEL_CORE.clampSelectedIndex || ((index, length) => (length <= 0 ? 0 : Math.max(0, Math.min(length - 1, Number(index) || 0))));
@@ -345,10 +346,98 @@
     }
   }
 
+  function getHostRegistry() {
+    const state = window[HOST_STATE_KEY];
+    return state && typeof state === 'object' ? state : null;
+  }
+
+  function getOrCreateHostRegistry() {
+    let state = getHostRegistry();
+    if (!state) {
+      state = {
+        activeHost: null,
+        closing: false,
+        ownedHosts: typeof WeakSet === 'function' ? new WeakSet() : null
+      };
+      window[HOST_STATE_KEY] = state;
+    } else if (!state.ownedHosts && typeof WeakSet === 'function') {
+      state.ownedHosts = new WeakSet();
+    }
+    return state;
+  }
+
+  function isOwnedHost(element) {
+    if (!element || typeof element !== 'object') {
+      return false;
+    }
+    const state = getHostRegistry();
+    if (!state) {
+      return false;
+    }
+    if (state.ownedHosts && typeof state.ownedHosts.has === 'function') {
+      return state.ownedHosts.has(element);
+    }
+    return state.activeHost === element;
+  }
+
+  function isHostConnected(host) {
+    if (!host || typeof host !== 'object') {
+      return false;
+    }
+    if (typeof host.isConnected === 'boolean') {
+      return host.isConnected;
+    }
+    return Boolean(host.parentNode);
+  }
+
+  function registerOwnedHost(host) {
+    const state = getOrCreateHostRegistry();
+    if (state.ownedHosts && typeof state.ownedHosts.add === 'function') {
+      state.ownedHosts.add(host);
+    }
+    state.activeHost = host;
+    state.closing = false;
+  }
+
+  function markOwnedHostClosing(host) {
+    const state = getHostRegistry();
+    if (state && state.activeHost === host) {
+      state.closing = true;
+    }
+  }
+
+  function clearOwnedHost(host) {
+    const state = getHostRegistry();
+    if (state && (!host || state.activeHost === host)) {
+      state.activeHost = null;
+      state.closing = false;
+    }
+  }
+
+  function getActiveOwnedHostInfo() {
+    const state = getHostRegistry();
+    if (!state || !state.activeHost || !isOwnedHost(state.activeHost)) {
+      return { host: null, closing: false };
+    }
+    return {
+      host: state.activeHost,
+      closing: state.closing === true
+    };
+  }
+
+  function getConnectedOwnedHostInfo() {
+    const info = getActiveOwnedHostInfo();
+    if (!info.host || !isHostConnected(info.host)) {
+      return { host: null, closing: false };
+    }
+    return info;
+  }
+
   function cleanupAndRemoveExistingHost(existingHost) {
-    if (!existingHost) {
+    if (!existingHost || !isOwnedHost(existingHost)) {
       return;
     }
+    clearOwnedHost(existingHost);
     const cleanup = existingHost._quickswitchTabSwitcherCleanup;
     if (typeof cleanup === 'function') {
       cleanup();
@@ -357,12 +446,16 @@
   }
 
   function handleExistingSwitcher(context) {
-    const existingHost = document.getElementById(HOST_ID);
+    const { host: existingHost, closing } = getActiveOwnedHostInfo();
     if (!existingHost) {
       return false;
     }
+    if (!isHostConnected(existingHost)) {
+      cleanupAndRemoveExistingHost(existingHost);
+      return false;
+    }
     // Never swallow a fresh open command into a dying host that is mid-fade-out!
-    if (existingHost.dataset && existingHost.dataset.closing === 'true') {
+    if (closing) {
       cleanupAndRemoveExistingHost(existingHost);
       return false;
     }
@@ -378,7 +471,7 @@
   }
 
   function updateOpenSwitcherThumbnailFromMessage(request) {
-    const host = document.getElementById(HOST_ID);
+    const { host } = getConnectedOwnedHostInfo();
     if (!host || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
       return { ok: false, reason: 'tab_switcher_host_missing' };
     }
@@ -386,7 +479,7 @@
   }
 
   function updateOpenSwitcherFaviconsFromMessage(request) {
-    const host = document.getElementById(HOST_ID);
+    const { host } = getConnectedOwnedHostInfo();
     if (!host || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
       return { ok: false, reason: 'tab_switcher_host_missing' };
     }
@@ -394,8 +487,8 @@
   }
 
   function advanceOpenSwitcherFromMessage(request) {
-    const host = document.getElementById(HOST_ID);
-    if (!host || (host.dataset && host.dataset.closing === 'true') || typeof host._quickswitchTabSwitcherAdvance !== 'function') {
+    const { host, closing } = getConnectedOwnedHostInfo();
+    if (!host || closing || typeof host._quickswitchTabSwitcherAdvance !== 'function') {
       return {
         ok: true,
         open: false,
@@ -413,7 +506,7 @@
   }
 
   function commitOpenSwitcherFromShortcutReleaseMessage() {
-    const host = document.getElementById(HOST_ID);
+    const { host } = getConnectedOwnedHostInfo();
     if (!host || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
       return { ok: false, committed: false };
     }
@@ -443,8 +536,8 @@
       case 'commitOpenTabSwitcherFromShortcutRelease': return commitOpenSwitcherFromShortcutReleaseMessage();
       case 'openTabSwitcherFromCommand': return openSwitcherFromMessage(request);
       case 'getOpenTabSwitcherState': {
-        const host = document.getElementById(HOST_ID);
-        return { ok: true, open: Boolean(host && (!host.dataset || host.dataset.closing !== 'true')) };
+        const { host, closing } = getConnectedOwnedHostInfo();
+        return { ok: true, open: Boolean(host && !closing) };
       }
       case 'setTabSwitcherCaptureVisibility': {
         const guard = globalThis.QuickSwitchCaptureGuard;
@@ -2108,7 +2201,7 @@
       return { ok: false, reason: 'page-top-layer-modal' };
     }
     const previousFocusedElement = focusedElement &&
-      focusedElement.id !== HOST_ID &&
+      !isOwnedHost(focusedElement) &&
       typeof focusedElement.focus === 'function'
       ? focusedElement
       : null;
@@ -2309,6 +2402,7 @@
     }
 
     function removeHostNow() {
+      clearOwnedHost(host);
       const cleanup = host._quickswitchTabSwitcherCleanup;
       if (typeof cleanup === 'function') {
         cleanup();
@@ -2321,6 +2415,7 @@
         return;
       }
       didStartClosing = true;
+      markOwnedHostClosing(host);
       host.dataset.closing = 'true';
       disarmLocalKeyObserver();
       detachSwitcherEventListeners();
@@ -2550,7 +2645,7 @@
       return tabSwitcherView.updateThumbnail(update);
     };
     host._quickswitchTabSwitcherUpdateFavicons = function(request) {
-      if (didStartClosing || (host.dataset && host.dataset.closing === 'true')) {
+      if (didStartClosing) {
         return { ok: false, reason: 'panel-closing' };
       }
       if (request &&
@@ -2737,6 +2832,7 @@
     }
 
     host._quickswitchTabSwitcherCleanup = function() {
+      clearOwnedHost(host);
       detachSwitcherEventListeners();
       if (canElevateWithPopover && typeof host.hidePopover === 'function') {
         try {
@@ -2750,6 +2846,7 @@
       delete host._quickswitchTabSwitcherUpdateThumbnail;
       delete host._quickswitchTabSwitcherCommitFromShortcutRelease;
     };
+    registerOwnedHost(host);
     if (globalThis.QuickSwitchCaptureGuard) globalThis.QuickSwitchCaptureGuard.prepareHostForDisplay(host);
     document.documentElement.appendChild(host);
     if (canElevateWithPopover) {

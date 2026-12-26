@@ -788,33 +788,69 @@ function postTabSwitcherMessageToExtensionPage(tab, message, callback) {
   return true;
 }
 
-function getOpenTabSwitcherStateInPage(hostId) {
-  const host = document.getElementById(hostId);
+function getOpenTabSwitcherStateInPage(_hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
   return {
     ok: true,
-    open: Boolean(host && (!host.dataset || host.dataset.closing !== 'true'))
+    open: Boolean(owned && connected && state.closing !== true)
   };
 }
 
-function updateTabSwitcherThumbnailInPage(update, hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
+function updateTabSwitcherThumbnailInPage(update, _hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
     return { ok: false, reason: 'tab_switcher_host_missing' };
   }
   return host._quickswitchTabSwitcherUpdateThumbnail(update) || { ok: true };
 }
 
-function updateTabSwitcherFaviconsInPage(payload, hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
+function updateTabSwitcherFaviconsInPage(payload, _hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
     return { ok: false, reason: 'tab_switcher_host_missing' };
   }
   return host._quickswitchTabSwitcherUpdateFavicons(payload) || { ok: true };
 }
 
-function commitOpenTabSwitcherFromShortcutReleaseInPage(hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
+function commitOpenTabSwitcherFromShortcutReleaseInPage(_hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
     return { ok: false, committed: false };
   }
   return {
