@@ -592,3 +592,132 @@ test('closing the last remaining tab restores host-page focus on close("empty") 
   page3.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Enter' }));
   assert.equal(focusCalls3.length, focusCountBeforeSwitch, 'close("switch") must not call restorePreviousFocus');
 });
+
+test('panel zoom compensation stays >= 1 at 1.5x/2.0x browser or pinch zoom and scales up at 0.5x zoom-out', () => {
+  function openWithZoom(tabZoomFactor, visualViewportScale = 1) {
+    const vvListeners = new Map();
+    const { page } = createFocusAwareEnv();
+    page.mockWindow.visualViewport = {
+      width: 1000,
+      height: 600,
+      offsetLeft: 0,
+      offsetTop: 0,
+      scale: visualViewportScale,
+      addEventListener(type, fn) {
+        if (!vvListeners.has(type)) vvListeners.set(type, []);
+        vvListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = vvListeners.get(type);
+        if (list) {
+          const idx = list.indexOf(fn);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+      }
+    };
+    const res = page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+      tabs: [{ id: 1, title: 'Zoom Test', url: 'https://zoom.example.com' }],
+      selectedIndex: 0,
+      tabZoomFactor
+    });
+    assert.equal(res.ok, true);
+    const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+    const panel = host.shadowRoot.querySelector(`#${PANEL_ID}`);
+    return { page, panel, vvListeners };
+  }
+
+  // 1.5x browser zoom must not shrink panel below 1
+  const zoom150 = openWithZoom(1.5, 1);
+  const scale150 = Number(zoom150.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scale150 >= 1, `Expected visible scale >= 1 at 1.5x zoom, got ${scale150}`);
+  assert.equal(scale150, 1);
+
+  // 2.0x browser zoom must not shrink panel below 1
+  const zoom200 = openWithZoom(2.0, 1);
+  const scale200 = Number(zoom200.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scale200 >= 1, `Expected visible scale >= 1 at 2.0x zoom, got ${scale200}`);
+  assert.equal(scale200, 1);
+
+  // Pinch-zoom (visualViewport.scale > 1) and viewport resize events must keep scale >= 1
+  zoom200.page.mockWindow.visualViewport.scale = 1.5;
+  (zoom200.vvListeners.get('resize') || []).forEach((fn) => fn());
+  const scalePinch = Number(zoom200.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scalePinch >= 1, `Expected visible scale >= 1 under pinch-zoom, got ${scalePinch}`);
+  assert.equal(scalePinch, 1);
+
+  // 0.5x zoomed-out tab scales up to 2x so text stays legible
+  const zoom50 = openWithZoom(0.5, 1);
+  const scale50 = Number(zoom50.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.equal(scale50, 2);
+
+  // Extreme zoom-out caps at 4x
+  const zoom20 = openWithZoom(0.2, 1);
+  const scale20 = Number(zoom20.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.equal(scale20, 4);
+});
+
+test('panel bounds zoomed height with scrolling, enables list pointer-events, clamps narrow card widths, and scrolls active card into view on keyboard navigation', () => {
+  const scrollCalls = [];
+  const { page } = createFocusAwareEnv();
+  const origCreate = page.mockDoc.createElement.bind(page.mockDoc);
+  page.mockDoc.createElement = (tag) => {
+    const el = origCreate(tag);
+    el.scrollIntoView = (opts) => {
+      scrollCalls.push({ el, opts });
+    };
+    return el;
+  };
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Tab 1', url: 'https://example.com/1' },
+      { id: 2, title: 'Tab 2', url: 'https://example.com/2' },
+      { id: 3, title: 'Tab 3', url: 'https://example.com/3' },
+      { id: 4, title: 'Tab 4', url: 'https://example.com/4' },
+      { id: 5, title: 'Tab 5', url: 'https://example.com/5' },
+      { id: 6, title: 'Tab 6', url: 'https://example.com/6' }
+    ],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const styleEl = host.shadowRoot.children.find((c) => c.tagName === 'STYLE');
+  const css = styleEl.textContent;
+
+  // Panel container bounds height and scrolls vertically without horizontal overflow
+  const panelRuleMatch = css.match(new RegExp(`#${PANEL_ID}\\s*\\{([^}]*max-width:[^}]*)\\}`));
+  assert.ok(panelRuleMatch, 'Must have main panel CSS rule');
+  const panelRule = panelRuleMatch[1];
+  assert.match(panelRule, /max-height:\s*calc\(100vh - 24px\);/);
+  assert.match(panelRule, /overflow-y:\s*auto;/);
+  assert.match(panelRule, /overflow-x:\s*hidden;/);
+
+  // List allows pointer events so wheel/touch scrolling works when cards wrap
+  assert.match(css, new RegExp(`#${PANEL_ID} \\.x-tab-switcher-list\\s*\\{[^}]*pointer-events:\\s*auto !important;`));
+
+  // Narrow viewport clamps card width instead of crushing titles
+  assert.match(
+    css,
+    /@media \(max-width: 860px\)\s*\{[\s\S]*--x-tab-switcher-card-width:\s*clamp\(112px,\s*calc\(\(100vw - 32px\) \/ 5\),\s*160px\);/
+  );
+
+  // Keyboard navigation scrolls the active card into view with nearest alignment
+  const cards = host.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  scrollCalls.length = 0;
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'ArrowRight' }));
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].el, cards[1]);
+  assert.deepEqual({ ...scrollCalls[0].opts }, { block: 'nearest', inline: 'nearest' });
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'ArrowDown' }));
+  assert.equal(scrollCalls.length, 2);
+  assert.equal(scrollCalls[1].el, cards[5]);
+  assert.deepEqual({ ...scrollCalls[1].opts }, { block: 'nearest', inline: 'nearest' });
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(scrollCalls.length, 3);
+  assert.equal(scrollCalls[2].el, cards[5]);
+  assert.deepEqual({ ...scrollCalls[2].opts }, { block: 'nearest', inline: 'nearest' });
+});
