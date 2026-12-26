@@ -393,7 +393,7 @@ test('[Critical 2.2] incognito navigation, switches, and fallbacks never leak in
   await h.message({ action: 'notifyTabSwitcherShortcutModifierReleased', key: 'Alt' }, { tab: incogA });
   await h.message({ action: 'switchToTab', tabId: 71, windowId: 9 }, { tab: incogA });
   await h.run('blindSwitchToNextMostRecentTab')(incogA, 'test');
-  await h.tick(300);
+  await h.tick(5000);
 
   const emptyLogs = await h.message({ action: 'getDebugLogs' });
   assert.equal(emptyLogs.ok, true);
@@ -402,7 +402,7 @@ test('[Critical 2.2] incognito navigation, switches, and fallbacks never leak in
 
   activeCommandTab = { ...normalA, active: true };
   h.chrome.commands.onCommand.emit('show-tab-switcher');
-  await h.tick(300);
+  await h.tick(5000);
 
   const afterNormal = await h.message({ action: 'getDebugLogs' });
   assert.ok(afterNormal.logs.length > 0);

@@ -464,10 +464,15 @@ ensureSwitcherSettingsLoaded();
 
 const DEBUG_LOGS_STORAGE_KEY = 'quickswitch_debug_logs';
 const DEBUG_LOGS_MAX_ENTRIES = 100;
+const DEBUG_LOGS_PERSIST_DELAY_MS = 5000;
+const DEBUG_LOG_INCOGNITO_TAB_ID_KEYS = Object.freeze(['tabId', 'activeTabId', 'hostTabId', 'targetId']);
+const DEBUG_LOG_ENTRY_KEYS = new Set(['time', 'timestamp', 'level', 'category', 'message', 'details']);
 const debugLogsMemoryCache = [];
 let debugLogsLoaded = false;
 let debugLogsLoadPromise = null;
 let debugLogsGeneration = 0;
+let debugLogsDirty = false;
+let debugLogsWriteSeq = 0;
 let debugLogsPersistTimer = null;
 let debugLogsStorageMutationChain = Promise.resolve(true);
 
@@ -477,6 +482,45 @@ function queueDebugLogsStorageMutation(mutation) {
   return pending;
 }
 
+function didSanitizeChangeDebugLogEntry(raw, sanitized) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return true;
+  }
+  const rawKeys = Object.keys(raw);
+  for (let i = 0; i < rawKeys.length; i++) {
+    if (!DEBUG_LOG_ENTRY_KEYS.has(rawKeys[i])) {
+      return true;
+    }
+  }
+  if (
+    raw.time !== sanitized.time ||
+    raw.timestamp !== sanitized.timestamp ||
+    raw.level !== sanitized.level ||
+    raw.category !== sanitized.category ||
+    raw.message !== sanitized.message
+  ) {
+    return true;
+  }
+  if (sanitized.details === undefined) {
+    return raw.details !== undefined;
+  }
+  if (!raw.details || typeof raw.details !== 'object' || Array.isArray(raw.details)) {
+    return true;
+  }
+  const rawDetailKeys = Object.keys(raw.details);
+  const sanitizedDetailKeys = Object.keys(sanitized.details);
+  if (rawDetailKeys.length !== sanitizedDetailKeys.length) {
+    return true;
+  }
+  for (let i = 0; i < sanitizedDetailKeys.length; i++) {
+    const key = sanitizedDetailKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(raw.details, key) || raw.details[key] !== sanitized.details[key]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isIncognitoDebugLogContext(details) {
   if (!details || typeof details !== 'object') {
     return false;
@@ -484,14 +528,30 @@ function isIncognitoDebugLogContext(details) {
   if (details.incognito === true) {
     return true;
   }
+  let hasNumericTabId = false;
+  for (let i = 0; i < DEBUG_LOG_INCOGNITO_TAB_ID_KEYS.length; i++) {
+    if (typeof details[DEBUG_LOG_INCOGNITO_TAB_ID_KEYS[i]] === 'number') {
+      hasNumericTabId = true;
+      break;
+    }
+  }
+  if (!hasNumericTabId) {
+    return false;
+  }
   const incognitoStack = incognitoRecentTabTracker.getStackSnapshot();
   if (!incognitoStack.length) {
     return false;
   }
-  const incognitoIds = new Set(incognitoStack.map((item) => item && item.id));
-  for (const key of ['tabId', 'activeTabId', 'hostTabId', 'targetId']) {
-    if (typeof details[key] === 'number' && incognitoIds.has(details[key])) {
-      return true;
+  for (let i = 0; i < DEBUG_LOG_INCOGNITO_TAB_ID_KEYS.length; i++) {
+    const tabId = details[DEBUG_LOG_INCOGNITO_TAB_ID_KEYS[i]];
+    if (typeof tabId !== 'number') {
+      continue;
+    }
+    for (let j = 0; j < incognitoStack.length; j++) {
+      const item = incognitoStack[j];
+      if (item && item.id === tabId) {
+        return true;
+      }
     }
   }
   return false;
@@ -507,30 +567,48 @@ function appendDebugLog(category, message, details, level = 'info') {
   if (debugLogsMemoryCache.length > DEBUG_LOGS_MAX_ENTRIES) {
     debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length - DEBUG_LOGS_MAX_ENTRIES);
   }
+  debugLogsDirty = true;
+  debugLogsWriteSeq++;
+  ensureDebugLogsLoaded();
   schedulePersistDebugLogs();
 }
 
 function schedulePersistDebugLogs() {
-  if (debugLogsPersistTimer) {
+  if (!debugLogsDirty) {
     return;
+  }
+  ensureDebugLogsLoaded();
+  if (debugLogsPersistTimer) {
+    clearTimeout(debugLogsPersistTimer);
+    debugLogsPersistTimer = null;
   }
   const generation = debugLogsGeneration;
   debugLogsPersistTimer = setTimeout(() => {
     debugLogsPersistTimer = null;
     ensureDebugLogsLoaded().then(ok => {
-      if (!ok || generation !== debugLogsGeneration || !chrome || !chrome.storage || !chrome.storage.local) return;
+      if (!ok || !debugLogsDirty || generation !== debugLogsGeneration || !chrome || !chrome.storage || !chrome.storage.local) return;
       queueDebugLogsStorageMutation(() => {
-        if (generation !== debugLogsGeneration) return false;
+        if (!debugLogsDirty || generation !== debugLogsGeneration) return false;
+        const writeSeq = debugLogsWriteSeq;
+        const snapshot = debugLogsMemoryCache.slice();
         return new Promise(resolve => {
           try {
-            chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: debugLogsMemoryCache.slice() }, () => {
-              resolve(!(chrome.runtime && chrome.runtime.lastError));
+            chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: snapshot }, () => {
+              const succeeded = !(chrome.runtime && chrome.runtime.lastError);
+              if (succeeded && generation === debugLogsGeneration) {
+                if (debugLogsWriteSeq === writeSeq) {
+                  debugLogsDirty = false;
+                } else if (!debugLogsPersistTimer) {
+                  schedulePersistDebugLogs();
+                }
+              }
+              resolve(succeeded);
             });
           } catch (error) { resolve(false); }
         });
       });
     });
-  }, 200);
+  }, DEBUG_LOGS_PERSIST_DELAY_MS);
 }
 
 function loadInitialDebugLogs() {
@@ -552,10 +630,23 @@ function loadInitialDebugLogs() {
         }
         const stored = res && Array.isArray(res[DEBUG_LOGS_STORAGE_KEY]) ? res[DEBUG_LOGS_STORAGE_KEY] : [];
         if (!debugLogsLoaded) {
-          const combined = stored.concat(debugLogsMemoryCache).map(QuickSwitchDebugLogs.sanitizeEntry);
+          const hadBufferedEntries = debugLogsMemoryCache.length > 0;
+          let sanitizationChanged = stored.length > DEBUG_LOGS_MAX_ENTRIES;
+          const sanitizedStored = stored.map((entry) => {
+            const sanitized = QuickSwitchDebugLogs.sanitizeEntry(entry);
+            if (!sanitizationChanged && didSanitizeChangeDebugLogEntry(entry, sanitized)) {
+              sanitizationChanged = true;
+            }
+            return sanitized;
+          });
+          const combined = sanitizedStored.concat(debugLogsMemoryCache);
           debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length, ...combined.slice(-DEBUG_LOGS_MAX_ENTRIES));
           debugLogsLoaded = true;
-          if (stored.length) schedulePersistDebugLogs();
+          if (sanitizationChanged || hadBufferedEntries) {
+            debugLogsDirty = true;
+            debugLogsWriteSeq++;
+            schedulePersistDebugLogs();
+          }
         }
         resolve(true);
       });
@@ -575,8 +666,6 @@ function ensureDebugLogsLoaded() {
   });
   return pending;
 }
-
-ensureDebugLogsLoaded();
 
 function getPortSenderTabId(port) {
   const senderTab = port && port.sender && port.sender.tab ? port.sender.tab : null;
@@ -3825,6 +3914,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       const finishClear = () => {
         debugLogsGeneration++;
         debugLogsLoaded = true;
+        debugLogsDirty = false;
         clearTimeout(debugLogsPersistTimer);
         debugLogsPersistTimer = null;
         debugLogsMemoryCache.length = 0;
