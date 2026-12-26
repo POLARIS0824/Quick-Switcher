@@ -344,7 +344,10 @@ const sessionStateStorage = STATE_STORAGE.createSessionStateStorage({
 });
 
 function ensureTabSwitcherStateLoaded() {
-  return sessionStateStorage.ensureLoaded();
+  return Promise.all([
+    sessionStateStorage.ensureLoaded(),
+    ensurePendingKeyObserverTabIdsLoaded()
+  ]).then(([stateOk]) => stateOk);
 }
 
 function applyTrackerSettings() {
@@ -2053,9 +2056,183 @@ function getDefaultSwitcherSelectedIndex(items, currentTabId) {
   return currentIndex === 0 ? 1 : 0;
 }
 
+const PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY = 'key_observer_pending_tab_ids';
+
 const keyObserverInjectedTabIds = new Set();
 const keyObserverInFlightByTabId = new Map();
+const pendingKeyObserverTabIds = new Set();
+const pendingKeyObserverClearedBeforeLoad = new Set();
+let pendingKeyObserverStateLoaded = false;
+let pendingKeyObserverLoadPromise = null;
+let pendingKeyObserverHasStoredValue = false;
+let pendingKeyObserverAuthoritative = false;
 const panelInjectedTabIds = new Set();
+
+function getPendingKeyObserverStorageArea() {
+  return chrome && chrome.storage && chrome.storage.session
+    ? chrome.storage.session
+    : null;
+}
+
+function persistPendingKeyObserverTabIds() {
+  const storageArea = getPendingKeyObserverStorageArea();
+  if (!storageArea) {
+    return;
+  }
+  if (pendingKeyObserverTabIds.size === 0) {
+    if (!pendingKeyObserverHasStoredValue) {
+      return;
+    }
+    pendingKeyObserverHasStoredValue = false;
+    try {
+      if (typeof storageArea.remove === 'function') {
+        storageArea.remove(PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      } else if (typeof storageArea.set === 'function') {
+        storageArea.set({ [PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]: [] }, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      }
+    } catch (error) {
+      // Fall back to in-memory tracking if session storage throws.
+    }
+    return;
+  }
+  if (typeof storageArea.set !== 'function') {
+    return;
+  }
+  pendingKeyObserverHasStoredValue = true;
+  try {
+    storageArea.set({
+      [PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]: Array.from(pendingKeyObserverTabIds)
+    }, () => {
+      void (chrome.runtime && chrome.runtime.lastError);
+    });
+  } catch (error) {
+    // Fall back to in-memory tracking if session storage throws.
+  }
+}
+
+function ensurePendingKeyObserverTabIdsLoaded() {
+  if (pendingKeyObserverStateLoaded || pendingKeyObserverAuthoritative) {
+    pendingKeyObserverStateLoaded = true;
+    return Promise.resolve(true);
+  }
+  if (pendingKeyObserverLoadPromise) {
+    return pendingKeyObserverLoadPromise;
+  }
+  const storageArea = getPendingKeyObserverStorageArea();
+  if (!storageArea || typeof storageArea.get !== 'function') {
+    pendingKeyObserverStateLoaded = true;
+    return Promise.resolve(false);
+  }
+  pendingKeyObserverLoadPromise = new Promise((resolve) => {
+    try {
+      storageArea.get([PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY], (result) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(false);
+          return;
+        }
+        if (pendingKeyObserverAuthoritative) {
+          pendingKeyObserverStateLoaded = true;
+          pendingKeyObserverClearedBeforeLoad.clear();
+          resolve(true);
+          return;
+        }
+        const rawList = result && typeof result === 'object'
+          ? result[PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]
+          : null;
+        const hasStoredList = Array.isArray(rawList) && rawList.length > 0;
+        let prunedAny = false;
+        if (hasStoredList) {
+          pendingKeyObserverHasStoredValue = true;
+          rawList.forEach((id) => {
+            if (!Number.isInteger(id) || id < 0) {
+              prunedAny = true;
+              return;
+            }
+            if (keyObserverInjectedTabIds.has(id) || pendingKeyObserverClearedBeforeLoad.has(id)) {
+              prunedAny = true;
+              return;
+            }
+            pendingKeyObserverTabIds.add(id);
+          });
+        }
+        pendingKeyObserverClearedBeforeLoad.clear();
+        pendingKeyObserverStateLoaded = true;
+        if (prunedAny) {
+          persistPendingKeyObserverTabIds();
+        }
+        resolve(true);
+      });
+    } catch (error) {
+      pendingKeyObserverStateLoaded = true;
+      resolve(false);
+    }
+  }).finally(() => {
+    pendingKeyObserverLoadPromise = null;
+  });
+  return pendingKeyObserverLoadPromise;
+}
+
+function clearPendingKeyObserverTabId(tabId) {
+  if (typeof tabId !== 'number') {
+    return false;
+  }
+  if (!pendingKeyObserverStateLoaded) {
+    pendingKeyObserverClearedBeforeLoad.add(tabId);
+  }
+  if (!pendingKeyObserverTabIds.delete(tabId)) {
+    return false;
+  }
+  persistPendingKeyObserverTabIds();
+  return true;
+}
+
+function setPendingKeyObserverTabIds(tabIds) {
+  pendingKeyObserverAuthoritative = true;
+  pendingKeyObserverStateLoaded = true;
+  pendingKeyObserverClearedBeforeLoad.clear();
+  const nextSet = new Set();
+  if (Array.isArray(tabIds)) {
+    tabIds.forEach((id) => {
+      if (Number.isInteger(id) && id >= 0 && !keyObserverInjectedTabIds.has(id)) {
+        nextSet.add(id);
+      }
+    });
+  }
+  let changed = nextSet.size !== pendingKeyObserverTabIds.size;
+  if (!changed) {
+    for (const id of nextSet) {
+      if (!pendingKeyObserverTabIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed && !(nextSet.size === 0 && pendingKeyObserverHasStoredValue)) {
+    return false;
+  }
+  pendingKeyObserverTabIds.clear();
+  nextSet.forEach((id) => pendingKeyObserverTabIds.add(id));
+  persistPendingKeyObserverTabIds();
+  return true;
+}
+
+function isEligibleKeyObserverTab(tab) {
+  if (!tab || typeof tab.id !== 'number' || tab.discarded === true) {
+    return false;
+  }
+  if (isTabSwitcherExtensionPageMessageTarget(tab)) {
+    return false;
+  }
+  const url = getResolvedTabUrl(tab);
+  if (!url || isBrowserInternalUrl(url) || isLikelyPdfUrl(url) || !canOpenOverlayOnUrl(url)) {
+    return false;
+  }
+  return true;
+}
 
 function raceWithTimeout(promise, timeoutMs) {
   return new Promise((resolve) => {
@@ -2107,6 +2284,7 @@ function injectShortcutKeyObserverFiles(tab) {
           : '';
         if (!error) {
           keyObserverInjectedTabIds.add(tab.id);
+          clearPendingKeyObserverTabId(tab.id);
           resolveInjection(true);
         } else {
           resolveInjection(false);
@@ -2151,26 +2329,36 @@ function prepareShortcutKeyObserversInOpenTabs() {
     if (chrome.runtime && chrome.runtime.lastError) {
       return;
     }
+    const pendingIds = [];
     (Array.isArray(tabs) ? tabs : []).forEach((tab) => {
-      if (!tab || typeof tab.id !== 'number' || tab.discarded === true) {
-        return;
-      }
-      if (isTabSwitcherExtensionPageMessageTarget(tab)) {
-        return;
-      }
-      const url = getResolvedTabUrl(tab);
-      if (!url || isBrowserInternalUrl(url) || isLikelyPdfUrl(url) || !canOpenOverlayOnUrl(url)) {
+      if (!isEligibleKeyObserverTab(tab)) {
         return;
       }
       if (keyObserverInjectedTabIds.has(tab.id)) {
         return;
       }
-      // Inject even into still-loading pages: after an extension reload the
-      // previous context's observer is dead, and the new manifest script only
-      // runs at document_start of future navigations.
-      injectShortcutKeyObserverFiles(tab).catch(() => false);
+      if (tab.active === true) {
+        // Inject immediately into active tabs (including still-loading pages):
+        // after an extension reload the previous context's observer is dead,
+        // and the new manifest script only runs at document_start of future navigations.
+        injectShortcutKeyObserverFiles(tab).catch(() => false);
+      } else {
+        pendingIds.push(tab.id);
+      }
     });
+    setPendingKeyObserverTabIds(pendingIds);
   });
+}
+
+function maybeInjectPendingShortcutKeyObserver(tab) {
+  if (!tab || typeof tab.id !== 'number' || !pendingKeyObserverTabIds.has(tab.id)) {
+    return;
+  }
+  if (!isEligibleKeyObserverTab(tab) || keyObserverInjectedTabIds.has(tab.id)) {
+    clearPendingKeyObserverTabId(tab.id);
+    return;
+  }
+  injectShortcutKeyObserverFiles(tab).catch(() => false);
 }
 
 function advanceExistingTabSwitcherOnTab(tab, source, callback) {
@@ -3725,6 +3913,7 @@ if (chrome && chrome.tabs && chrome.tabs.onActivated) {
           return;
         }
         ensureTabSwitcherStateLoaded().catch(() => {}).finally(() => {
+          maybeInjectPendingShortcutKeyObserver(tab);
           recordRecentSwitcherTab(tab);
           scheduleSwitcherThumbnailCapture(tab, 'activated');
         });
@@ -3752,6 +3941,7 @@ if (chrome && chrome.windows && chrome.windows.onFocusChanged) {
         return;
       }
       ensureTabSwitcherStateLoaded().catch(() => {}).finally(() => {
+        maybeInjectPendingShortcutKeyObserver(tab);
         recordRecentSwitcherTab(tab);
         scheduleSwitcherThumbnailCapture(tab, 'window-focus');
       });
@@ -3767,6 +3957,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     closingSwitcherPopupTabIds.delete(tabId);
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
+    clearPendingKeyObserverTabId(tabId);
     panelInjectedTabIds.delete(tabId);
     activePanelSessionByHostTabId.delete(tabId);
     tabCaptureGenerationByTabId.delete(tabId);
@@ -3794,6 +3985,7 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     }
     if (changeInfo.status === 'loading') {
       keyObserverInjectedTabIds.delete(tabId);
+      clearPendingKeyObserverTabId(tabId);
       panelInjectedTabIds.delete(tabId);
       activePanelSessionByHostTabId.delete(tabId);
     }
@@ -3850,12 +4042,6 @@ if (chrome && chrome.runtime && chrome.runtime.onInstalled) {
         chrome.tabs.create({ url: chrome.runtime.getURL('pages/onboarding.html') });
       }
     }
-  });
-}
-
-if (chrome && chrome.runtime && chrome.runtime.onStartup) {
-  chrome.runtime.onStartup.addListener(() => {
-    prepareShortcutKeyObserversInOpenTabs();
   });
 }
 
