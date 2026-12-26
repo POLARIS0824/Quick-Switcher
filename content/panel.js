@@ -1101,8 +1101,8 @@
         max-width: calc(100vw - 24px);
         color: #172033;
         background:
-          radial-gradient(120% 160% at 12% -24%, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.44) 38%, rgba(241, 245, 249, 0.26) 100%),
-          linear-gradient(135deg, rgba(255, 255, 255, 0.48), rgba(226, 232, 240, 0.28));
+          radial-gradient(120% 160% at 12% -24%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.72) 38%, rgba(241, 245, 249, 0.50) 100%),
+          linear-gradient(135deg, rgba(255, 255, 255, 0.88), rgba(226, 232, 240, 0.80));
         border: 0;
         border-radius: var(--x-tab-switcher-radius-panel);
         box-shadow:
@@ -1383,7 +1383,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        color: rgba(23, 32, 51, 0.72);
+        color: rgba(23, 32, 51, 0.82);
         font-size: 11px;
         font-weight: 560;
         line-height: 1.18;

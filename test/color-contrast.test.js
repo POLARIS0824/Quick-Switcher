@@ -364,3 +364,57 @@ test('WCAG 2.2 SC 1.4.11: content/panel.js active card borders meet >= 3.0:1 for
     );
   }
 });
+
+test('WCAG 2.2 SC 1.4.3 (light mode): content/panel.js inactive card text meets >= 4.5:1 over worst-case page backdrops', () => {
+  const lightPanelMatch = PANEL_JS.match(/#\$\{PANEL_ID\}\s*\{([\s\S]*?)\n\s*\}/);
+  assert.ok(lightPanelMatch, 'Could not locate light panel style block in content/panel.js');
+
+  const backgroundMatch = lightPanelMatch[1].match(/background\s*:\s*([\s\S]*?);/);
+  assert.ok(backgroundMatch, 'Could not locate light panel background declaration in content/panel.js');
+
+  const radialMatch = backgroundMatch[1].match(/radial-gradient\(([\s\S]*?)\)\s*,/);
+  const linearMatch = backgroundMatch[1].match(/linear-gradient\(([\s\S]*?)\)\s*$/);
+  assert.ok(radialMatch, 'Could not parse radial-gradient layer from light panel background');
+  assert.ok(linearMatch, 'Could not parse linear-gradient layer from light panel background');
+
+  function extractLowestOpacityStop(gradientArgs, label) {
+    const stops = gradientArgs.match(/rgba?\([^)]+\)/gi) || [];
+    assert.ok(stops.length > 0, `No color stops found in ${label}`);
+    return stops
+      .map((stop) => parseColor(stop))
+      .reduce((lowest, current) => (current.a < lowest.a ? current : lowest));
+  }
+
+  const lowestRadialStop = extractLowestOpacityStop(radialMatch[1], 'light panel radial-gradient');
+  const lowestLinearStop = extractLowestOpacityStop(linearMatch[1], 'light panel linear-gradient');
+
+  function extractLightRuleColor(selector) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const ruleMatch = PANEL_JS.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(ruleMatch, `Could not locate light-mode ${selector} rule in content/panel.js`);
+    const colorMatch = ruleMatch[1].match(/color\s*:\s*([^;]+);/);
+    assert.ok(colorMatch, `Could not locate color property in ${selector} rule`);
+    return parseColor(colorMatch[1].trim());
+  }
+
+  const nameColor = extractLightRuleColor('.x-tab-switcher-name');
+  const hostColor = extractLightRuleColor('.x-tab-switcher-host');
+
+  const pageBackdrops = ['#000000', '#0f172a', '#808080', '#ffffff'];
+  for (const backdrop of pageBackdrops) {
+    const afterLinear = compositeOver(lowestLinearStop, backdrop);
+    const panelSurface = compositeOver(lowestRadialStop, afterLinear);
+
+    for (const [label, textColor] of [
+      ['.x-tab-switcher-name', nameColor],
+      ['.x-tab-switcher-host', hostColor]
+    ]) {
+      const compositedText = compositeOver(textColor, panelSurface);
+      const ratio = contrastRatio(compositedText, panelSurface);
+      assert.ok(
+        ratio >= 4.5,
+        `light panel ${label} over ${backdrop} backdrop failed 4.5:1: got ${ratio.toFixed(2)}:1`
+      );
+    }
+  }
+});
