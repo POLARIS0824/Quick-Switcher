@@ -322,3 +322,195 @@ test('a host close clicked before the open acknowledgement still takes effect', 
   await worker.flush();
   assert.equal(worker.tabs.has(HOST.id), false);
 });
+
+test('tabs.onUpdated, tabs.onRemoved, and injectOnHost issue 0 deferred-close session removals when no record exists', async () => {
+  const initialTabs = Array.from({ length: 22 }, (_, i) => ({
+    id: 100 + i,
+    windowId: 1,
+    active: i === 0,
+    status: 'complete',
+    url: `https://example.com/page-${i}`,
+    title: `Page ${i}`
+  }));
+  const removedKeys = [];
+  let sessionGetCount = 0;
+  const worker = createBackgroundHarness({
+    tabs: initialTabs,
+    configure(chrome) {
+      const origRemove = chrome.storage.session.remove;
+      const origGet = chrome.storage.session.get;
+      chrome.storage.session.remove = (keys, cb) => {
+        removedKeys.push(...[].concat(keys));
+        origRemove(keys, cb);
+      };
+      chrome.storage.session.get = (keys, cb) => {
+        sessionGetCount += 1;
+        origGet(keys, cb);
+      };
+    }
+  });
+  await worker.flush();
+  assert.equal(worker.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), true);
+  assert.equal(worker.run('sessionCoordinator.activeDeferredCloseTabIds.size'), 0);
+
+  const sessionGetsAfterStartup = sessionGetCount;
+  removedKeys.length = 0;
+
+  // 50 tabs.onUpdated events
+  for (let i = 0; i < 50; i++) {
+    const tab = initialTabs[i % initialTabs.length];
+    worker.chrome.tabs.onUpdated.emit(tab.id, { status: 'loading' }, { ...tab, status: 'loading' });
+  }
+  await worker.flush();
+  assert.deepEqual(removedKeys, [], 'tabs.onUpdated must issue 0 chrome.storage.session.remove calls');
+
+  // 20 tabs.onRemoved events
+  for (let i = 2; i < 22; i++) {
+    worker.chrome.tabs.onRemoved.emit(initialTabs[i].id, { windowId: 1, isWindowClosing: false });
+  }
+  await worker.flush();
+  const deferredCloseRemovals = removedKeys.filter(k => String(k).startsWith('switcher:deferred-close:'));
+  assert.deepEqual(deferredCloseRemovals, [], 'tabs.onRemoved must issue 0 deferred-close removals');
+
+  // injectOnHost via show-tab-switcher
+  removedKeys.length = 0;
+  worker.chrome.commands.onCommand.emit('show-tab-switcher');
+  await worker.flush();
+  assert.deepEqual(
+    removedKeys.filter(k => String(k).startsWith('switcher:deferred-close:')),
+    [],
+    'injectOnHost must issue 0 deferred-close removals'
+  );
+  assert.equal(
+    sessionGetCount,
+    sessionGetsAfterStartup,
+    'panel open after startup hydration must add 0 extra chrome.storage.session.get calls'
+  );
+});
+
+test('pre-restart deferred-close record is hydrated and revoked on tabs.onUpdated before ensureLoaded completes', async () => {
+  const scenario = await deferHostClose();
+  let resumeSyncGet;
+  let fallbackGetCount = 0;
+  const restarted = createBackgroundHarness({
+    tabs: [HOST, FALLBACK],
+    session: scenario.worker.data.session,
+    configure(chrome, { tabs }) {
+      chrome.tabs.remove = (ids, cb) => {
+        [].concat(ids).forEach(id => tabs.delete(id));
+        if (cb) cb();
+      };
+      const origSyncGet = chrome.storage.sync.get;
+      chrome.storage.sync.get = (keys, cb) => {
+        resumeSyncGet = () => origSyncGet(keys, cb);
+      };
+      const origSessionGet = chrome.storage.session.get;
+      let pendingFallbackCallbacks = [];
+      let startupGetDone = false;
+      chrome.storage.session.get = (keys, cb) => {
+        if (keys === null && !startupGetDone) {
+          startupGetDone = true;
+          origSessionGet(keys, cb);
+          return;
+        }
+        if (keys === null) {
+          fallbackGetCount += 1;
+          pendingFallbackCallbacks.push(() => origSessionGet(keys, cb));
+          return;
+        }
+        origSessionGet(keys, cb);
+      };
+      chrome._flushFallbackGets = () => {
+        const list = pendingFallbackCallbacks.splice(0, pendingFallbackCallbacks.length);
+        list.forEach(fn => fn());
+      };
+    }
+  });
+
+  await restarted.flush();
+  assert.equal(restarted.run('sessionStateStorage.isLoaded()'), false, 'ensureLoaded is still blocked on beforeHydrate');
+  assert.equal(restarted.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), false);
+
+  // Fire concurrent tabs.onUpdated events before ensureLoaded completes
+  restarted.chrome.tabs.onUpdated.emit(HOST.id, { status: 'loading' }, { ...HOST, status: 'loading' });
+  restarted.chrome.tabs.onUpdated.emit(FALLBACK.id, { status: 'loading' }, { ...FALLBACK, status: 'loading' });
+  await restarted.flush();
+  assert.equal(fallbackGetCount, 1, 'fallback chrome.storage.session.get(null) must be deduplicated across tabs');
+
+  restarted.chrome._flushFallbackGets();
+  await restarted.flush();
+  assert.equal(restarted.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), true);
+  assert.equal(restarted.data.session['switcher:deferred-close:' + HOST.id], undefined, 'pre-restart record was revoked');
+
+  await restarted.message({
+    action: 'notifyTabSwitcherPanelClosed',
+    closeReason: 'escape',
+    fallbackTargetTabId: FALLBACK.id,
+    deferredCloseId: scenario.deferredCloseId
+  }, SENDER);
+  assert.ok(restarted.tabs.has(HOST.id), 'revoked pre-restart record must not close the tab');
+  assert.deepEqual(restarted.calls.activations, []);
+
+  // Unblocking ensureLoaded afterward must not re-populate the revoked tab ID
+  resumeSyncGet();
+  await restarted.flush();
+  assert.equal(restarted.run('sessionStateStorage.isLoaded()'), true);
+  assert.equal(restarted.run('sessionCoordinator.activeDeferredCloseTabIds.has(10)'), false);
+});
+
+test('null tombstones are ignored during hydration and transient hydration failure falls through to remove', async () => {
+  // Part 1: null tombstone is ignored during hydration
+  const removedInTombstoneRun = [];
+  const tombstoneWorker = createBackgroundHarness({
+    tabs: [HOST, FALLBACK],
+    session: { ['switcher:deferred-close:' + HOST.id]: null },
+    configure(chrome) {
+      const origRemove = chrome.storage.session.remove;
+      chrome.storage.session.remove = (keys, cb) => {
+        removedInTombstoneRun.push(...[].concat(keys));
+        origRemove(keys, cb);
+      };
+    }
+  });
+  await tombstoneWorker.flush();
+  assert.equal(tombstoneWorker.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), true);
+  assert.equal(tombstoneWorker.run('sessionCoordinator.activeDeferredCloseTabIds.has(10)'), false);
+  tombstoneWorker.chrome.tabs.onUpdated.emit(HOST.id, { status: 'loading' }, { ...HOST, status: 'loading' });
+  await tombstoneWorker.flush();
+  assert.deepEqual(removedInTombstoneRun, [], 'tombstone null entry must not trigger storage removal');
+
+  // Part 2: transient hydration failure leaves index unhydrated and falls through to remove
+  const record = { id: 'pre-restart-id', documentId: SENDER.documentId, incognito: false, fallbackTargetTabId: FALLBACK.id };
+  const removedOnFailure = [];
+  const failingWorker = createBackgroundHarness({
+    tabs: [HOST, FALLBACK],
+    session: { ['switcher:deferred-close:' + HOST.id]: record },
+    configure(chrome) {
+      const origRemove = chrome.storage.session.remove;
+      chrome.storage.session.get = (keys, cb) => {
+        if (keys === null) {
+          chrome.runtime.lastError = { message: 'transient get failure' };
+          cb(undefined);
+          chrome.runtime.lastError = null;
+          return;
+        }
+        cb({ ['switcher:deferred-close:' + HOST.id]: record });
+      };
+      chrome.storage.session.remove = (keys, cb) => {
+        removedOnFailure.push(...[].concat(keys));
+        origRemove(keys, cb);
+      };
+    }
+  });
+  await failingWorker.flush();
+  assert.equal(failingWorker.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), false);
+  failingWorker.chrome.tabs.onUpdated.emit(HOST.id, { status: 'loading' }, { ...HOST, status: 'loading' });
+  await failingWorker.flush();
+  assert.equal(failingWorker.run('sessionCoordinator.isDeferredCloseIndexHydrated()'), false);
+  assert.ok(
+    removedOnFailure.includes('switcher:deferred-close:' + HOST.id),
+    'transient hydration failure must fall through to chrome.storage.session.remove'
+  );
+  assert.equal(failingWorker.data.session['switcher:deferred-close:' + HOST.id], undefined);
+});
+

@@ -340,7 +340,12 @@ const sessionStateStorage = STATE_STORAGE.createSessionStateStorage({
       });
     }
     return ok;
-  })
+  }),
+  onStorageSnapshot: (rawItems, storageArea) => {
+    if (chrome && chrome.storage && storageArea === chrome.storage.session) {
+      sessionCoordinator.hydrateDeferredCloseIndex(rawItems);
+    }
+  }
 });
 
 function ensureTabSwitcherStateLoaded() {
