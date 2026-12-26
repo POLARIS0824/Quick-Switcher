@@ -261,7 +261,6 @@
 
   const HOST_ID = '_quickswitch_tab_switcher_host_2026_unique_';
   const PANEL_ID = '_quickswitch_tab_switcher_panel_2026_unique_';
-  const TAB_SWITCHER_ADVANCE_EVENT = '_quickswitch_tab_switcher_advance_command_2026_unique_';
   const PANEL_CORE = globalThis.QuickSwitchPanelCore || {};
   const clampSelectedIndex = PANEL_CORE.clampSelectedIndex || ((index, length) => (length <= 0 ? 0 : Math.max(0, Math.min(length - 1, Number(index) || 0))));
   const calculateNextRowIndex = PANEL_CORE.calculateNextRowIndex || ((current) => current);
@@ -2563,14 +2562,6 @@
       return tabSwitcherView.updateFavicons(request);
     };
 
-    function handleExternalAdvance(event) {
-      if (didRequestSwitch || didStartClosing) {
-        return;
-      }
-      const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
-      advanceSelectionFromShortcut(normalizeAdvanceOffset(detail.offset));
-    }
-
     function stopHandledKeyEvent(event) {
       if (!event) {
         return;
@@ -2742,7 +2733,6 @@
         switcherVisualViewport.removeEventListener('scroll', syncSwitcherZoomCompensation);
       }
       document.removeEventListener('visibilitychange', handleDocumentVisibilityChange, true);
-      document.removeEventListener(TAB_SWITCHER_ADVANCE_EVENT, handleExternalAdvance, true);
       switcherThemeController.destroy();
     }
 
@@ -2792,7 +2782,6 @@
       switcherVisualViewport.addEventListener('resize', syncSwitcherZoomCompensation, { passive: true });
       switcherVisualViewport.addEventListener('scroll', syncSwitcherZoomCompensation, { passive: true });
     }
-    document.addEventListener(TAB_SWITCHER_ADVANCE_EVENT, handleExternalAdvance, true);
 
     renderSelection({ focus: true });
     reportTabVisibleToBackground();
