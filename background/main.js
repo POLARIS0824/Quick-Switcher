@@ -2399,10 +2399,12 @@ function advanceExistingTabSwitcherOnTab(tab, source, callback) {
       action: 'advanceOpenTabSwitcherFromCommand',
       offset: 1
     }, (response) => {
-      const didAdvance = !(chrome.runtime && chrome.runtime.lastError) &&
-        response &&
-        response.ok === true &&
-        response.advanced === true;
+      const hasLiveListener = !(chrome.runtime && chrome.runtime.lastError) &&
+        Boolean(response && response.ok === true);
+      if (hasLiveListener) {
+        panelInjectedTabIds.add(tab.id);
+      }
+      const didAdvance = Boolean(hasLiveListener && response.advanced === true);
       finish(didAdvance);
     });
   } catch (error) {
@@ -2684,8 +2686,37 @@ function armTabSwitcherShortcutReleaseObserverOnTab(tab, message) {
     return;
   }
   try {
-    chrome.tabs.sendMessage(tab.id, message, () => {
-      void (chrome.runtime && chrome.runtime.lastError);
+    chrome.tabs.sendMessage(tab.id, message, (response) => {
+      const armed = !(chrome.runtime && chrome.runtime.lastError) &&
+        Boolean(response && response.ok === true);
+      if (armed) {
+        keyObserverInjectedTabIds.add(tab.id);
+        clearPendingKeyObserverTabId(tab.id);
+        return;
+      }
+      if (tab.discarded === true ||
+          tab.status === 'loading' ||
+          !canHostSwitcherSurface(tab) ||
+          isTabSwitcherExtensionPageMessageTarget(tab)) {
+        return;
+      }
+      injectShortcutKeyObserverFiles(tab).then((injected) => {
+        if (!injected) {
+          return;
+        }
+        try {
+          chrome.tabs.sendMessage(tab.id, message, (retryResponse) => {
+            const retryArmed = !(chrome.runtime && chrome.runtime.lastError) &&
+              Boolean(retryResponse && retryResponse.ok === true);
+            if (retryArmed) {
+              keyObserverInjectedTabIds.add(tab.id);
+              clearPendingKeyObserverTabId(tab.id);
+            }
+          });
+        } catch (error) {
+          // Ignore tabs that closed or navigated while injecting.
+        }
+      }).catch(() => {});
     });
   } catch (error) {
     // Restricted tabs simply cannot participate in the release relay.
@@ -3217,7 +3248,9 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
   };
   const runSwitcherScript = (tabZoomFactor) => {
     const switcherContext = buildSwitcherContext(tabZoomFactor);
-    if (!panelInjectedTabIds.has(hostTab.id) ||
+    const isBorrowedHostTarget = Boolean(context && context.isBorrowedHost) ||
+      Boolean(context && typeof context.currentTabId === 'number' && context.currentTabId !== hostTab.id);
+    if ((!panelInjectedTabIds.has(hostTab.id) && !isBorrowedHostTarget) ||
         !chrome ||
         !chrome.tabs ||
         typeof chrome.tabs.sendMessage !== 'function') {
@@ -3310,7 +3343,6 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
   if (!tab || typeof tab.id !== 'number') {
     return;
   }
-  const shortcutObserverReady = prepareShortcutKeyObserver(tab);
   const activeTabZoomReady = (canHostSwitcherSurface(tab) && !isTabSwitcherExtensionPageMessageTarget(tab))
     ? queryTabZoomFactor(tab.id)
     : Promise.resolve(null);
@@ -3379,7 +3411,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
     const tabQueryReady = (prefetched && prefetched.tabQueryReady) ||
       queryAllTabs();
 
-    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady, activeTabZoomReady]).then(async (results) => {
+    Promise.all([startupStateReady, tabQueryReady, shortcutReady, settingsReady, activeTabZoomReady]).then(async (results) => {
       if (!tabSwitcherEnabledCache) {
         sessionCoordinator.clearHostForWindow(tab.windowId);
         finishOpeningGuard();
@@ -3389,7 +3421,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
       const shortcut = typeof results[2] === 'string' && results[2]
         ? results[2]
         : FALLBACK_TAB_SWITCHER_SHORTCUT;
-      const prefetchedActiveTabZoom = Number(results[5]);
+      const prefetchedActiveTabZoom = Number(results[4]);
       if (tabQuery.error) {
         finishOpeningGuard();
         return;
@@ -3399,7 +3431,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
       const canActiveTabRelayByUrl = canActiveTabRelayShortcutRelease(activeTab);
       const canActiveTabRelayRelease = canActiveTabRelayByUrl && (
         activeTab.status === 'loading' ||
-        results[3] === true ||
+        keyObserverInjectedTabIds.has(activeTab.id) ||
         isOwnExtensionPageUrl(getResolvedTabUrl(activeTab))
       );
       const shouldFocusPopupImmediately = (reason) => {

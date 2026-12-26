@@ -59,6 +59,7 @@ for (const incognito of [true, false]) {
 test('service worker proxies _favicon/ and own extension icon into bounded cached data URIs asynchronously', async () => {
   const fetched = [];
   const faviconMessages = [];
+  const openMessages = [];
   const mockFetch = async (url) => {
     const urlStr = String(url);
     fetched.push(urlStr);
@@ -83,6 +84,9 @@ test('service worker proxies _favicon/ and own extension icon into bounded cache
         if (payload && payload.action === 'updateTabSwitcherFavicons') {
           faviconMessages.push({ tabId, payload });
         }
+        if (payload && payload.action === 'openTabSwitcherFromCommand') {
+          openMessages.push({ tabId, payload });
+        }
         origSendMessage(tabId, payload, cb);
       };
     }
@@ -92,11 +96,13 @@ test('service worker proxies _favicon/ and own extension icon into bounded cache
   h.chrome.commands.onCommand.emit('show-tab-switcher');
   await h.flush();
 
+  const openPayload = openMessages[0] && openMessages[0].payload && openMessages[0].payload.context;
   const toggleCall = h.calls.injections.find(
     (call) => Array.isArray(call.args) && call.args[0] && Array.isArray(call.args[0].tabs)
   );
-  assert.ok(toggleCall, 'switcher payload was delivered via executeScript');
-  const payloadTabs = toggleCall.args[0].tabs;
+  const deliveredContext = openPayload || (toggleCall && toggleCall.args[0]);
+  assert.ok(deliveredContext, 'switcher payload was delivered to host tab');
+  const payloadTabs = deliveredContext.tabs;
   const itemA = payloadTabs.find((t) => t.id === 1);
   const itemExt = payloadTabs.find((t) => t.id === 2);
   assert.equal(itemA.favIconUrl, '', 'cold open does not block waiting for uncached web favicon');
