@@ -582,3 +582,30 @@ test('onboarding.css supports 320px reflow without horizontal overflow', () => {
   assert.match(mediaBody, /\.shortcut-item\s*\{[^}]*padding:/s);
   assert.match(mediaBody, /\.custom-shortcut-box\s*\{[^}]*padding:/s);
 });
+
+test('onboarding.css uses rem font-size units without fixed px font sizes and avoids fixed kbd height clipping', () => {
+  const onboardingCss = fs.readFileSync(path.join(ROOT, 'pages/onboarding.css'), 'utf8');
+
+  // No fixed px font-size declarations anywhere in onboarding.css
+  const pxFontSizes = onboardingCss.match(/font-size\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontSizes, [], `onboarding.css must not use fixed px font-size declarations: ${pxFontSizes.join(', ')}`);
+
+  // All font-size declarations use rem units
+  const allFontSizes = onboardingCss.match(/font-size\s*:\s*([^;]+);/gi) || [];
+  assert.ok(allFontSizes.length > 0, 'onboarding.css must define rem font-size declarations');
+  for (const decl of allFontSizes) {
+    assert.match(decl, /font-size\s*:\s*[\d.]+rem;/i, `Expected rem unit in "${decl}"`);
+  }
+
+  // kbd uses min-height in rem with vertical padding instead of fixed height: 26px
+  const kbdMatch = onboardingCss.match(/\bkbd\s*\{([^}]*)\}/s);
+  assert.ok(kbdMatch, 'onboarding.css must define a kbd rule');
+  const kbdBody = kbdMatch[1];
+  assert.doesNotMatch(kbdBody, /(?:^|[;\s])height\s*:\s*26px;/, 'kbd must not use fixed height: 26px');
+  assert.match(kbdBody, /min-height:\s*1\.625rem;/, 'kbd must use min-height: 1.625rem');
+  assert.match(kbdBody, /padding:\s*0\.125rem\s+0\.375rem;/, 'kbd must include vertical padding');
+
+  // Wrapping containers remain intact for 200% text resize
+  assert.match(onboardingCss, /\.shortcut-item\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-box\s*\{[^}]*flex-wrap:\s*wrap;/s);
+});

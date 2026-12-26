@@ -982,11 +982,11 @@
       ? Number(visualViewportScale)
       : 1;
     const combinedScale = zoomRaw * visualScale;
-    const baseVisibleScale = Number.isFinite(combinedScale) && combinedScale > 0 && combinedScale !== 1
-      ? Math.max(0.35, Math.min(4, 1 / combinedScale))
+    const baseVisibleScale = Number.isFinite(combinedScale) && combinedScale > 0 && combinedScale < 1
+      ? Math.min(4, 1 / combinedScale)
       : 1;
     const viewportComfortScale = getSwitcherViewportComfortScale(window);
-    const visibleScale = Math.max(0.35, Math.min(4, baseVisibleScale * viewportComfortScale));
+    const visibleScale = Math.max(1, Math.min(4, baseVisibleScale * viewportComfortScale));
     panel.style.setProperty('--x-tab-switcher-visible-scale', formatSwitcherScale(visibleScale));
   }
 
@@ -1048,6 +1048,9 @@
         -webkit-user-drag: none !important;
         user-drag: none !important;
       }
+      #${PANEL_ID} .x-tab-switcher-list {
+        pointer-events: auto !important;
+      }
       #${PANEL_ID} .x-tab-switcher-card {
         pointer-events: auto !important;
       }
@@ -1099,6 +1102,9 @@
         z-index: 2147483647;
         width: fit-content;
         max-width: calc(100vw - 24px);
+        max-height: calc(100vh - 24px);
+        overflow-y: auto;
+        overflow-x: hidden;
         color: #172033;
         background:
           radial-gradient(120% 160% at 12% -24%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.72) 38%, rgba(241, 245, 249, 0.50) 100%),
@@ -1400,7 +1406,7 @@
       }
       @media (max-width: 860px) {
         #${PANEL_ID} {
-          --x-tab-switcher-card-width: calc((100vw - 32px) / 5);
+          --x-tab-switcher-card-width: clamp(112px, calc((100vw - 32px) / 5), 160px);
           --x-tab-switcher-gap: 3px;
           --x-tab-switcher-padding-panel: 5px;
           --x-tab-switcher-padding-card: 5px;
@@ -1799,6 +1805,21 @@
       });
     }
 
+    function scrollCardIntoView(card) {
+      if (!card || typeof card.scrollIntoView !== 'function') {
+        return;
+      }
+      try {
+        card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch (scrollError) {
+        try {
+          card.scrollIntoView();
+        } catch {
+          // Ignore scroll failures in synthetic or detached documents.
+        }
+      }
+    }
+
     const controller = {
       get panel() {
         return panel;
@@ -1818,6 +1839,7 @@
         const activeCard = cards[selectedIndex] || cards[0] || null;
         const selectBtn = getSelectButton(activeCard);
         if (selectBtn && focusElementSafely(selectBtn)) {
+          scrollCardIntoView(activeCard);
           return true;
         }
         return focusElementSafely(panel);
@@ -1833,6 +1855,7 @@
         }
         const closeBtn = getCloseButton(activeCard);
         if (closeBtn && focusElementSafely(closeBtn)) {
+          scrollCardIntoView(activeCard);
           return true;
         }
         return false;
