@@ -479,14 +479,12 @@
 
     function shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(tab, reason) {
       if (isSwitcherCommandCaptureReason(reason)) {
-        return Promise.resolve('');
+        return '';
       }
       if (isTabSwitcherOpeningForCapture(tab)) {
-        return Promise.resolve('switcher-opening-guard');
+        return 'switcher-opening-guard';
       }
-      return waitForCapturePageResponse(getOpenTabSwitcherState(tab), null)
-        .then((state) => (state === null ? 'capture-page-timeout' : state && state.open === true ? 'tab-switcher-open' : ''))
-        .catch(() => '');
+      return '';
     }
 
     function enqueueSwitcherThumbnailCapture(tab, reason) {
@@ -500,82 +498,42 @@
       return captureSwitcherThumbnailForTab(tab, reason);
     }
 
-    function verifyTabIsActiveInWindow(tabId, windowId) {
-      return new Promise((resolve) => {
-        if (!chromeApi || !chromeApi.tabs) {
-          resolve(true);
-          return;
-        }
-        if (typeof chromeApi.tabs.query === 'function') {
-          chromeApi.tabs.query({ active: true, windowId }, (activeTabs) => {
-            if (chromeApi.runtime && chromeApi.runtime.lastError) {
-              resolve(false);
-              return;
-            }
-            const isActive = Array.isArray(activeTabs) &&
-              activeTabs.some((t) => t && t.id === tabId);
-            resolve(isActive);
-          });
-          return;
-        }
-        if (typeof chromeApi.tabs.get === 'function') {
-          chromeApi.tabs.get(tabId, (tab) => {
-            if (chromeApi.runtime && chromeApi.runtime.lastError) {
-              resolve(false);
-              return;
-            }
-            resolve(Boolean(tab && tab.id === tabId && tab.active === true && tab.windowId === windowId));
-          });
-          return;
-        }
-        resolve(true);
-      });
-    }
-
     function verifyCapturedTabStillActive(tabId, resolvedTab, captureWindowId) {
+      const isValidFreshTab = (freshTab) => Boolean(
+        freshTab &&
+        typeof freshTab.id === 'number' &&
+        freshTab.id === tabId &&
+        freshTab.active === true &&
+        (typeof captureWindowId !== 'number' || freshTab.windowId === captureWindowId)
+      );
       return new Promise((resolve) => {
-        if (!chromeApi || !chromeApi.tabs || typeof chromeApi.tabs.get !== 'function') {
-          if (resolvedTab &&
-              resolvedTab.id === tabId &&
-              resolvedTab.active === true &&
-              (typeof captureWindowId !== 'number' || resolvedTab.windowId === captureWindowId)) {
-            resolve(resolvedTab);
-          } else {
-            resolve(null);
-          }
+        if (chromeApi && chromeApi.tabs && typeof chromeApi.tabs.query === 'function') {
+          const queryInfo = typeof captureWindowId === 'number'
+            ? { active: true, windowId: captureWindowId }
+            : { active: true };
+          chromeApi.tabs.query(queryInfo, (activeTabs) => {
+            if (chromeApi.runtime && chromeApi.runtime.lastError) {
+              resolve(null);
+              return;
+            }
+            const freshTab = Array.isArray(activeTabs)
+              ? activeTabs.find((t) => isValidFreshTab(t))
+              : null;
+            resolve(freshTab || null);
+          });
           return;
         }
-        chromeApi.tabs.get(tabId, (freshTab) => {
-          if (chromeApi.runtime && chromeApi.runtime.lastError) {
-            resolve(null);
-            return;
-          }
-          if (!freshTab ||
-              typeof freshTab.id !== 'number' ||
-              freshTab.id !== tabId ||
-              freshTab.active !== true ||
-              (typeof captureWindowId === 'number' && freshTab.windowId !== captureWindowId)) {
-            resolve(null);
-            return;
-          }
-          if (typeof chromeApi.tabs.query === 'function') {
-            chromeApi.tabs.query({ active: true, windowId: captureWindowId }, (activeTabs) => {
-              if (chromeApi.runtime && chromeApi.runtime.lastError) {
-                resolve(null);
-                return;
-              }
-              const isStillActiveInWindow = Array.isArray(activeTabs) &&
-                activeTabs.some((t) => t && t.id === tabId);
-              if (!isStillActiveInWindow) {
-                resolve(null);
-                return;
-              }
-              resolve(freshTab);
-            });
-            return;
-          }
-          resolve(freshTab);
-        });
+        if (chromeApi && chromeApi.tabs && typeof chromeApi.tabs.get === 'function') {
+          chromeApi.tabs.get(tabId, (freshTab) => {
+            if (chromeApi.runtime && chromeApi.runtime.lastError) {
+              resolve(null);
+              return;
+            }
+            resolve(isValidFreshTab(freshTab) ? freshTab : null);
+          });
+          return;
+        }
+        resolve(isValidFreshTab(resolvedTab) ? resolvedTab : null);
       });
     }
 
@@ -608,8 +566,8 @@
         const windowGeneration = getWindowCaptureGeneration(windowId);
         const captureChanged = () => getTabCaptureGeneration(tabId) !== generation ||
           getWindowCaptureGeneration(windowId) !== windowGeneration;
-        if (!resolvedTab.active || !await verifyTabIsActiveInWindow(tabId, windowId)) return fail('inactive-tab');
-        const skip = await shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(resolvedTab, reason);
+        if (!resolvedTab.active) return fail('inactive-tab');
+        const skip = shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(resolvedTab, reason);
         if (skip) return fail(skip);
         const token = `${Date.now()}-${++captureSequence}`;
         const timeout = { ok: false, reason: 'capture-page-timeout' };

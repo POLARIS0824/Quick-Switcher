@@ -23,6 +23,7 @@ test('A to B to A during capture discards B pixels instead of caching them for A
     };
   }});
   await h.flush();
+  h.run('panelInjectedTabIds.add(10)');
   const pending = h.run('captureSwitcherThumbnailForTab')(active, 'command-immediate');
   await h.flush();
   assert.equal(typeof completeCapture, 'function');
@@ -33,7 +34,7 @@ test('A to B to A during capture discards B pixels instead of caching them for A
   assert.equal(await pending, false);
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://a.example/")'), '');
   assert.equal(releases.length, 1);
-  h.chrome.tabs.sendMessage = (_id, _request, cb) => cb({ ok: true, open: true });
+  h.chrome.tabs.sendMessage = (_id, _request, cb) => cb({ ok: true, skipped: true, reason: 'tab-switcher-open' });
   await h.tick(1000);
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://a.example/")'), '');
 });
@@ -50,6 +51,7 @@ test('A to B to A while acquiring the capture lease aborts before taking a scree
     };
   }});
   await h.flush();
+  h.run('panelInjectedTabIds.add(10)');
   assert.equal(await h.run('captureSwitcherThumbnailForTab')(active, 'command-immediate'), false);
   assert.equal(h.calls.captures.length, 0);
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://a.example/")'), '');

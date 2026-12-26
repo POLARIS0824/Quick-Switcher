@@ -36,8 +36,8 @@ function extensionPage(existingHost = false, openDuringStateQuery = false) {
     onMessage: event(), onDisconnect: event() };
   backgroundPort.postMessage = request => {
     requests.set(request.requestId, request);
+    if (openDuringStateQuery && request.action === 'setTabSwitcherCaptureVisibility' && request.hidden) createHost();
     pagePort.onMessage.emit(request);
-    if (openDuringStateQuery && request.action === 'getOpenTabSwitcherState') createHost();
   };
   pagePort.postMessage = response => {
     replies.push(response);
