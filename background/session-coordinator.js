@@ -18,8 +18,12 @@
 
     const openingByWindowKey = new Map();
     const hostTabIdByWindowId = new Map();
+    const recentlySettledWindowIds = new Set();
     const armedTabIdsByWindowId = new Map();
     const deferredCloseOperationsByTabId = new Map();
+    const activeDeferredCloseTabIds = new Set();
+    let deferredCloseIndexHydrated = false;
+    let deferredCloseHydrationPromise = null;
     const borrowedOriginByHostTabId = new Map();
 
     function getOpeningWindowKey(tab) {
@@ -128,10 +132,24 @@
       }
       if (typeof originWindowId === 'number') {
         hostTabIdByWindowId.set(originWindowId, hostTabId);
+        recentlySettledWindowIds.delete(originWindowId);
       }
       if (hostTab && typeof hostTab.windowId === 'number') {
         hostTabIdByWindowId.set(hostTab.windowId, hostTabId);
+        recentlySettledWindowIds.delete(hostTab.windowId);
       }
+    }
+
+    function recordWindowSettled(windowIds) {
+      (Array.isArray(windowIds) ? windowIds : [windowIds]).forEach((winId) => {
+        if (typeof winId === 'number') {
+          recentlySettledWindowIds.add(winId);
+        }
+      });
+    }
+
+    function hasRecentlySettledWindow(windowId) {
+      return typeof windowId === 'number' && recentlySettledWindowIds.has(windowId);
     }
 
     function clearHostForTabId(tabId) {
@@ -220,7 +238,12 @@
           }
         });
       });
-      const pending = state.pending.then(() => operation(key, callStorage, () => revision === state.revision))
+      const pending = state.pending.then(() => operation(
+        key,
+        callStorage,
+        () => revision === state.revision,
+        () => state.pending === pending
+      ))
         .catch(() => null);
       state.pending = pending;
       deferredCloseOperationsByTabId.set(tabId, state);
@@ -230,6 +253,61 @@
         }
       });
       return pending;
+    }
+
+    function hydrateDeferredCloseIndex(rawItems) {
+      if (deferredCloseIndexHydrated) {
+        return true;
+      }
+      if (!rawItems || typeof rawItems !== 'object') {
+        return false;
+      }
+      Object.keys(rawItems).forEach((key) => {
+        if (!key.startsWith(DEFERRED_CLOSE_KEY_PREFIX)) {
+          return;
+        }
+        const suffix = key.slice(DEFERRED_CLOSE_KEY_PREFIX.length);
+        const tabId = Number(suffix);
+        if (!suffix || !Number.isInteger(tabId) || String(tabId) !== suffix) {
+          return;
+        }
+        const value = rawItems[key];
+        if (value !== null && value !== undefined) {
+          activeDeferredCloseTabIds.add(tabId);
+        }
+      });
+      deferredCloseIndexHydrated = true;
+      return true;
+    }
+
+    function ensureDeferredCloseIndexHydrated() {
+      if (deferredCloseIndexHydrated) {
+        return Promise.resolve(true);
+      }
+      if (deferredCloseHydrationPromise) {
+        return deferredCloseHydrationPromise;
+      }
+      const storage = opts.getSessionStorage();
+      if (!storage || typeof storage.get !== 'function') {
+        return Promise.resolve(false);
+      }
+      deferredCloseHydrationPromise = new Promise((resolve) => {
+        try {
+          storage.get(null, (result) => {
+            const error = opts.getRuntimeError();
+            if (error) {
+              resolve(false);
+              return;
+            }
+            resolve(hydrateDeferredCloseIndex(result && typeof result === 'object' ? result : {}));
+          });
+        } catch (error) {
+          resolve(false);
+        }
+      }).finally(() => {
+        deferredCloseHydrationPromise = null;
+      });
+      return deferredCloseHydrationPromise;
     }
 
     function isDeferredCloseHost(sender) {
@@ -247,13 +325,17 @@
       if (!isDeferredCloseHost(sender)) {
         return Promise.resolve(null);
       }
+      const tabId = sender.tab.id;
+      if (opts.getSessionStorage()) {
+        activeDeferredCloseTabIds.add(tabId);
+      }
       const record = {
         id: crypto.randomUUID(),
         documentId: sender.documentId,
         incognito: Boolean(sender.tab.incognito),
         fallbackTargetTabId: typeof fallbackTargetTabId === 'number' ? fallbackTargetTabId : null
       };
-      return queueDeferredCloseOperation(sender.tab.id, async (key, callStorage, isCurrent) => {
+      return queueDeferredCloseOperation(tabId, async (key, callStorage, isCurrent) => {
         if (!await opts.isCurrentHost(sender.tab) || !isCurrent()) {
           return null;
         }
@@ -277,24 +359,42 @@
         }
         await beforeRemove(record);
       }
-      return queueDeferredCloseOperation(tabId, async (key, callStorage, isCurrent) => {
+      return queueDeferredCloseOperation(tabId, async (key, callStorage, isCurrent, isLatest) => {
         const record = (await callStorage('get', key))[key];
         if (!matchesDeferredClose(sender, record, deferredCloseId) ||
             !await opts.isCurrentHost(sender.tab) || !isCurrent()) {
           return false;
         }
         await callStorage('remove', key);
+        if (isLatest()) {
+          activeDeferredCloseTabIds.delete(tabId);
+        }
         return isCurrent();
       });
     }
 
     function clearDeferredHostClose(tabId) {
-      return queueDeferredCloseOperation(tabId, async (key, callStorage) => {
+      if (deferredCloseIndexHydrated &&
+          !activeDeferredCloseTabIds.has(tabId) &&
+          !deferredCloseOperationsByTabId.has(tabId)) {
+        return Promise.resolve(null);
+      }
+      return queueDeferredCloseOperation(tabId, async (key, callStorage, _isCurrent, isLatest) => {
+        if (!activeDeferredCloseTabIds.has(tabId)) {
+          const hydrated = deferredCloseIndexHydrated || await ensureDeferredCloseIndexHydrated();
+          if (hydrated && !activeDeferredCloseTabIds.has(tabId)) {
+            return null;
+          }
+        }
         try {
           await callStorage('remove', key);
         } catch (error) {
           await callStorage('set', { [key]: null });
         }
+        if (isLatest()) {
+          activeDeferredCloseTabIds.delete(tabId);
+        }
+        return null;
       }, true);
     }
 
@@ -336,6 +436,7 @@
 
     function onWindowRemoved(windowId) {
       hostTabIdByWindowId.delete(windowId);
+      recentlySettledWindowIds.delete(windowId);
       armedTabIdsByWindowId.delete(windowId);
       const opening = openingByWindowKey.get(`window:${windowId}`);
       if (opening) {
@@ -346,7 +447,9 @@
     return Object.freeze({
       openingByWindowKey,
       hostTabIdByWindowId,
+      recentlySettledWindowIds,
       armedTabIdsByWindowId,
+      activeDeferredCloseTabIds,
       borrowedOriginByHostTabId,
       getOpeningWindowKey,
       beginOpening,
@@ -355,10 +458,14 @@
       createOpeningFinisher,
       isOpeningForCapture,
       recordOpenHost,
+      recordWindowSettled,
+      hasRecentlySettledWindow,
       clearHostForTabId,
       clearHostForWindow,
       recordArmedTabs,
       consumeArmedTabIdsForWindows,
+      hydrateDeferredCloseIndex,
+      isDeferredCloseIndexHydrated: () => deferredCloseIndexHydrated,
       markDeferredHostClose,
       consumeDeferredHostClose,
       clearDeferredHostClose,

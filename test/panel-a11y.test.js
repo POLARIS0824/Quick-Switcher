@@ -129,8 +129,10 @@ test('panel uses region/list/listitem semantics and decouples select & close int
     assert.equal(selectBtn.getAttribute('aria-current'), idx === 0 ? 'true' : null);
 
     // Close button accessibility attributes
-    assert.ok(closeBtn.getAttribute('aria-label'), 'Close button must have aria-label');
-    assert.equal(closeBtn.getAttribute('tabindex'), null, 'Close button must not have tabindex="-1"');
+    const expectedCloseLabel = idx === 0 ? 'Close tab: Docs' : 'Close tab: Repo';
+    assert.equal(closeBtn.getAttribute('aria-label'), expectedCloseLabel, 'Close button must include tab title in aria-label');
+    assert.equal(closeBtn.title, expectedCloseLabel, 'Close button title must match localized tab-specific label');
+    assert.equal(closeBtn.tabIndex, idx === 0 ? 0 : -1, 'Close button must follow roving tabIndex');
     assert.match(String(closeBtn.innerHTML), /<svg[^>]*aria-hidden="true"/, 'Close button SVG must have aria-hidden="true"');
 
     // Decorative favicons have empty alt=""
@@ -299,4 +301,423 @@ test('panel CSS defines two-color focus-visible rings for light/dark themes, rem
   assert.match(css, /\.x-tab-switcher-card:hover \.x-tab-switcher-close-btn/);
   assert.match(css, /\.x-tab-switcher-card:focus-within \.x-tab-switcher-close-btn/);
   assert.match(css, /\.x-tab-switcher-close-btn:focus-visible/);
+});
+
+test('panel root sets BCP 47 lang attribute in both fallback mode and with QuickSwitchPageA11y', () => {
+  // 1. Host-page fallback (without shared/page-a11y.js loaded): zh -> zh-CN, en -> en
+  const { page: zhPage } = createFocusAwareEnv();
+  const zhRes = zhPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'zh'
+  });
+  assert.equal(zhRes.ok, true);
+  const zhHost = zhPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const zhPanel = zhHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(zhPanel.getAttribute('lang'), 'zh-CN');
+
+  const { page: enPage } = createFocusAwareEnv();
+  const enRes = enPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'en'
+  });
+  assert.equal(enRes.ok, true);
+  const enHost = enPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const enPanel = enHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(enPanel.getAttribute('lang'), 'en');
+
+  // 2. Extension-page mode (with QuickSwitchPageA11y present): delegates to applyElementLang
+  const { page: helperPage } = createFocusAwareEnv();
+  const helperCalls = [];
+  helperPage.sandbox.QuickSwitchPageA11y = {
+    applyElementLang(el, lang) {
+      helperCalls.push({ id: el && el.id, lang });
+      const resolved = lang === 'zh' ? 'zh-CN' : 'en';
+      el.setAttribute('lang', resolved);
+      return resolved;
+    }
+  };
+  helperPage.sandbox.window.QuickSwitchPageA11y = helperPage.sandbox.QuickSwitchPageA11y;
+
+  const helperRes = helperPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'zh'
+  });
+  assert.equal(helperRes.ok, true);
+  const helperHost = helperPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const helperPanel = helperHost.shadowRoot.querySelector(`#${PANEL_ID}`);
+  assert.equal(helperCalls.length, 1);
+  assert.equal(helperCalls[0].id, PANEL_ID);
+  assert.equal(helperCalls[0].lang, 'zh');
+  assert.equal(helperPanel.getAttribute('lang'), 'zh-CN');
+});
+
+test('Tab and Shift+Tab traverse select and close buttons in DOM order with roving tabIndex, and Enter/Space activate focused close buttons without scrolling', () => {
+  const sent = [];
+  const { page, focusCalls } = createFocusAwareEnv((msg, cb) => {
+    sent.push(msg);
+    if (cb) cb({ ok: true });
+  });
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Alpha', url: 'https://alpha.example.com' },
+      { id: 2, title: 'Beta', url: 'https://beta.example.com' },
+      { id: 3, title: 'Gamma', url: 'https://gamma.example.com' }
+    ],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const cards = host.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  const selectBtns = cards.map((c) => c.querySelector('.x-tab-switcher-select-btn'));
+  const closeBtns = cards.map((c) => c.querySelector('.x-tab-switcher-close-btn'));
+
+  // Initial state: card 0 controls are tabbable, others are -1
+  assert.equal(host.shadowRoot.activeElement, selectBtns[0]);
+  assert.equal(selectBtns[0].tabIndex, 0);
+  assert.equal(closeBtns[0].tabIndex, 0);
+  assert.equal(selectBtns[1].tabIndex, -1);
+  assert.equal(closeBtns[1].tabIndex, -1);
+
+  // Forward Tab: selectBtn[0] -> closeBtn[0] -> selectBtn[1] -> closeBtn[1]
+  const tab1 = trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  page.mockWindow.dispatchWindowEvent(tab1);
+  assert.equal(tab1.defaultPrevented, true);
+  assert.equal(host.shadowRoot.activeElement, closeBtns[0]);
+  assert.equal(closeBtns[0].tabIndex, 0);
+  assert.equal(closeBtns[1].tabIndex, -1);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host.shadowRoot.activeElement, selectBtns[1]);
+  assert.equal(selectBtns[0].tabIndex, -1);
+  assert.equal(closeBtns[0].tabIndex, -1);
+  assert.equal(selectBtns[1].tabIndex, 0);
+  assert.equal(closeBtns[1].tabIndex, 0);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host.shadowRoot.activeElement, closeBtns[1]);
+
+  // Backward Shift+Tab: closeBtn[1] -> selectBtn[1] -> closeBtn[0] -> selectBtn[0] -> closeBtn[2] (wraps)
+  const shiftTab1 = trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: true });
+  page.mockWindow.dispatchWindowEvent(shiftTab1);
+  assert.equal(shiftTab1.defaultPrevented, true);
+  assert.equal(host.shadowRoot.activeElement, selectBtns[1]);
+  assert.equal(closeBtns[1].tabIndex, 0);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: true }));
+  assert.equal(host.shadowRoot.activeElement, closeBtns[0]);
+  assert.equal(selectBtns[0].tabIndex, 0);
+  assert.equal(closeBtns[0].tabIndex, 0);
+  assert.equal(selectBtns[1].tabIndex, -1);
+  assert.equal(closeBtns[1].tabIndex, -1);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: true }));
+  assert.equal(host.shadowRoot.activeElement, selectBtns[0]);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: true }));
+  assert.equal(host.shadowRoot.activeElement, closeBtns[2]);
+  assert.equal(closeBtns[2].tabIndex, 0);
+  assert.equal(closeBtns[0].tabIndex, -1);
+
+  // Activate focused closeBtn[2] via Enter: closes tab 3 without switching
+  const enterEv = trustedEvent({ type: 'keydown', key: 'Enter' });
+  page.mockWindow.dispatchWindowEvent(enterEv);
+  assert.equal(enterEv.defaultPrevented, true);
+  assert.equal(sent.filter((m) => m.action === 'closeTab').length, 1);
+  assert.equal(sent.find((m) => m.action === 'closeTab').tabId, 3);
+  assert.equal(sent.filter((m) => m.action === 'switchToTab').length, 0);
+  assert.equal(cards[2].dataset.removing, 'true');
+  assert.equal(closeBtns[2].tabIndex, -1);
+  assert.equal(host.shadowRoot.activeElement, selectBtns[1]);
+
+  // Tab to closeBtn[1] and activate via Space: closes tab 2 and prevents host-page scroll
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host.shadowRoot.activeElement, closeBtns[1]);
+
+  const spaceEv = trustedEvent({ type: 'keydown', key: ' ', code: 'Space' });
+  page.mockWindow.dispatchWindowEvent(spaceEv);
+  assert.equal(spaceEv.defaultPrevented, true);
+  assert.equal(spaceEv.propagationStopped, true);
+  assert.equal(spaceEv.immediatePropagationStopped, true);
+  const closeMsgs = sent.filter((m) => m.action === 'closeTab');
+  assert.equal(closeMsgs.length, 2);
+  assert.equal(closeMsgs[1].tabId, 2);
+  assert.equal(sent.filter((m) => m.action === 'switchToTab').length, 0);
+  assert.equal(host.shadowRoot.activeElement, selectBtns[0]);
+  assert.equal(focusCalls[focusCalls.length - 1].opts && focusCalls[focusCalls.length - 1].opts.preventScroll, true);
+});
+
+test('Tab and Shift+Tab skip missing close buttons when showCloseButton is false and skip removing cards', () => {
+  const { page } = createFocusAwareEnv();
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'One', url: 'https://example.com/1' },
+      { id: 2, title: 'Two', url: 'https://example.com/2' }
+    ],
+    selectedIndex: 0,
+    showCloseButton: false
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const cards = host.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  const selectBtns = cards.map((c) => c.querySelector('.x-tab-switcher-select-btn'));
+  assert.equal(cards[0].querySelector('.x-tab-switcher-close-btn'), null);
+  assert.equal(host.shadowRoot.activeElement, selectBtns[0]);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host.shadowRoot.activeElement, selectBtns[1]);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: true }));
+  assert.equal(host.shadowRoot.activeElement, selectBtns[0]);
+
+  // Also verify removing card is skipped if data-removing="true"
+  const { page: page2 } = createFocusAwareEnv();
+  page2.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 10, title: 'First', url: 'https://example.com/10' },
+      { id: 20, title: 'Second', url: 'https://example.com/20' }
+    ],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+  const host2 = page2.rootEl.children.find((c) => c.id === HOST_ID);
+  const cards2 = host2.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  const selectBtns2 = cards2.map((c) => c.querySelector('.x-tab-switcher-select-btn'));
+  cards2[0].dataset.removing = 'true';
+
+  page2.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host2.shadowRoot.activeElement, selectBtns2[1]);
+});
+
+test('close buttons use localized tab-specific aria-label and title for en and zh including untitled fallback', () => {
+  const { page: enPage } = createFocusAwareEnv();
+  enPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Docs $& Guide', url: 'https://docs.example.com' },
+      { id: 2, title: '', url: 'https://empty.example.com' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+  const enHost = enPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const enCloseBtns = enHost.shadowRoot.querySelectorAll('.x-tab-switcher-close-btn');
+  assert.equal(enCloseBtns[0].getAttribute('aria-label'), 'Close tab: Docs $& Guide');
+  assert.equal(enCloseBtns[0].title, 'Close tab: Docs $& Guide');
+  assert.equal(enCloseBtns[1].getAttribute('aria-label'), 'Close tab: Untitled');
+  assert.equal(enCloseBtns[1].title, 'Close tab: Untitled');
+
+  const { page: zhPage } = createFocusAwareEnv();
+  zhPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: '文档中心', url: 'https://docs.example.com' },
+      { id: 2, title: '   ', url: 'https://empty.example.com' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'zh',
+    showCloseButton: true
+  });
+  const zhHost = zhPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const zhCloseBtns = zhHost.shadowRoot.querySelectorAll('.x-tab-switcher-close-btn');
+  assert.equal(zhCloseBtns[0].getAttribute('aria-label'), '关闭标签页：文档中心');
+  assert.equal(zhCloseBtns[0].title, '关闭标签页：文档中心');
+  assert.equal(zhCloseBtns[1].getAttribute('aria-label'), '关闭标签页：无标题');
+  assert.equal(zhCloseBtns[1].title, '关闭标签页：无标题');
+});
+
+test('closing the last remaining tab restores host-page focus on close("empty") and handles disconnected targets safely', () => {
+  // 1. Connected hostInput receives focus with preventScroll: true on close('empty')
+  const { page, focusCalls } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+  const hostInput = page.mockDoc.createElement('input');
+  page.mockDoc.body.appendChild(hostInput);
+  page.mockDoc.activeElement = hostInput;
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Only Tab', url: 'https://only.example.com' }],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const closeBtn = host.shadowRoot.querySelector('.x-tab-switcher-close-btn');
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(host.shadowRoot.activeElement, closeBtn);
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Enter' }));
+  assert.equal(page.mockDoc.activeElement, hostInput);
+  assert.equal(focusCalls[focusCalls.length - 1].el, hostInput);
+  assert.equal(focusCalls[focusCalls.length - 1].opts && focusCalls[focusCalls.length - 1].opts.preventScroll, true);
+
+  // 2. Disconnected previousFocusedElement exits safely without throwing on close('empty')
+  const { page: page2, focusCalls: focusCalls2 } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+  const detachedInput = page2.mockDoc.createElement('input');
+  page2.mockDoc.body.appendChild(detachedInput);
+  page2.mockDoc.activeElement = detachedInput;
+
+  page2.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 2, title: 'Last Tab', url: 'https://last.example.com' }],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+  detachedInput.remove();
+  const focusCountBeforeClose = focusCalls2.length;
+
+  assert.doesNotThrow(() => {
+    page2.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  });
+  assert.equal(focusCalls2.length, focusCountBeforeClose, 'Disconnected host element must not be focused');
+
+  // 3. close('switch') does not restore focus to hostInput
+  const { page: page3, focusCalls: focusCalls3 } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+  const switchHostInput = page3.mockDoc.createElement('input');
+  page3.mockDoc.body.appendChild(switchHostInput);
+  page3.mockDoc.activeElement = switchHostInput;
+
+  page3.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 3, title: 'Switch Tab', url: 'https://switch.example.com' }],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+  const focusCountBeforeSwitch = focusCalls3.length;
+  page3.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Enter' }));
+  assert.equal(focusCalls3.length, focusCountBeforeSwitch, 'close("switch") must not call restorePreviousFocus');
+});
+
+test('panel zoom compensation stays >= 1 at 1.5x/2.0x browser or pinch zoom and scales up at 0.5x zoom-out', () => {
+  function openWithZoom(tabZoomFactor, visualViewportScale = 1) {
+    const vvListeners = new Map();
+    const { page } = createFocusAwareEnv();
+    page.mockWindow.visualViewport = {
+      width: 1000,
+      height: 600,
+      offsetLeft: 0,
+      offsetTop: 0,
+      scale: visualViewportScale,
+      addEventListener(type, fn) {
+        if (!vvListeners.has(type)) vvListeners.set(type, []);
+        vvListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = vvListeners.get(type);
+        if (list) {
+          const idx = list.indexOf(fn);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+      }
+    };
+    const res = page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+      tabs: [{ id: 1, title: 'Zoom Test', url: 'https://zoom.example.com' }],
+      selectedIndex: 0,
+      tabZoomFactor
+    });
+    assert.equal(res.ok, true);
+    const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+    const panel = host.shadowRoot.querySelector(`#${PANEL_ID}`);
+    return { page, panel, vvListeners };
+  }
+
+  // 1.5x browser zoom must not shrink panel below 1
+  const zoom150 = openWithZoom(1.5, 1);
+  const scale150 = Number(zoom150.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scale150 >= 1, `Expected visible scale >= 1 at 1.5x zoom, got ${scale150}`);
+  assert.equal(scale150, 1);
+
+  // 2.0x browser zoom must not shrink panel below 1
+  const zoom200 = openWithZoom(2.0, 1);
+  const scale200 = Number(zoom200.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scale200 >= 1, `Expected visible scale >= 1 at 2.0x zoom, got ${scale200}`);
+  assert.equal(scale200, 1);
+
+  // Pinch-zoom (visualViewport.scale > 1) and viewport resize events must keep scale >= 1
+  zoom200.page.mockWindow.visualViewport.scale = 1.5;
+  (zoom200.vvListeners.get('resize') || []).forEach((fn) => fn());
+  const scalePinch = Number(zoom200.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.ok(scalePinch >= 1, `Expected visible scale >= 1 under pinch-zoom, got ${scalePinch}`);
+  assert.equal(scalePinch, 1);
+
+  // 0.5x zoomed-out tab scales up to 2x so text stays legible
+  const zoom50 = openWithZoom(0.5, 1);
+  const scale50 = Number(zoom50.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.equal(scale50, 2);
+
+  // Extreme zoom-out caps at 4x
+  const zoom20 = openWithZoom(0.2, 1);
+  const scale20 = Number(zoom20.panel.style.getPropertyValue('--x-tab-switcher-visible-scale'));
+  assert.equal(scale20, 4);
+});
+
+test('panel bounds zoomed height with scrolling, enables list pointer-events, clamps narrow card widths, and scrolls active card into view on keyboard navigation', () => {
+  const scrollCalls = [];
+  const { page } = createFocusAwareEnv();
+  const origCreate = page.mockDoc.createElement.bind(page.mockDoc);
+  page.mockDoc.createElement = (tag) => {
+    const el = origCreate(tag);
+    el.scrollIntoView = (opts) => {
+      scrollCalls.push({ el, opts });
+    };
+    return el;
+  };
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Tab 1', url: 'https://example.com/1' },
+      { id: 2, title: 'Tab 2', url: 'https://example.com/2' },
+      { id: 3, title: 'Tab 3', url: 'https://example.com/3' },
+      { id: 4, title: 'Tab 4', url: 'https://example.com/4' },
+      { id: 5, title: 'Tab 5', url: 'https://example.com/5' },
+      { id: 6, title: 'Tab 6', url: 'https://example.com/6' }
+    ],
+    selectedIndex: 0,
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const styleEl = host.shadowRoot.children.find((c) => c.tagName === 'STYLE');
+  const css = styleEl.textContent;
+
+  // Panel container bounds height and scrolls vertically without horizontal overflow
+  const panelRuleMatch = css.match(new RegExp(`#${PANEL_ID}\\s*\\{([^}]*max-width:[^}]*)\\}`));
+  assert.ok(panelRuleMatch, 'Must have main panel CSS rule');
+  const panelRule = panelRuleMatch[1];
+  assert.match(panelRule, /max-height:\s*calc\(100vh - 24px\);/);
+  assert.match(panelRule, /overflow-y:\s*auto;/);
+  assert.match(panelRule, /overflow-x:\s*hidden;/);
+
+  // List allows pointer events so wheel/touch scrolling works when cards wrap
+  assert.match(css, new RegExp(`#${PANEL_ID} \\.x-tab-switcher-list\\s*\\{[^}]*pointer-events:\\s*auto !important;`));
+
+  // Narrow viewport clamps card width instead of crushing titles
+  assert.match(
+    css,
+    /@media \(max-width: 860px\)\s*\{[\s\S]*--x-tab-switcher-card-width:\s*clamp\(112px,\s*calc\(\(100vw - 32px\) \/ 5\),\s*160px\);/
+  );
+
+  // Keyboard navigation scrolls the active card into view with nearest alignment
+  const cards = host.shadowRoot.querySelectorAll('.x-tab-switcher-card');
+  scrollCalls.length = 0;
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'ArrowRight' }));
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].el, cards[1]);
+  assert.deepEqual({ ...scrollCalls[0].opts }, { block: 'nearest', inline: 'nearest' });
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'ArrowDown' }));
+  assert.equal(scrollCalls.length, 2);
+  assert.equal(scrollCalls[1].el, cards[5]);
+  assert.deepEqual({ ...scrollCalls[1].opts }, { block: 'nearest', inline: 'nearest' });
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Tab', shiftKey: false }));
+  assert.equal(scrollCalls.length, 3);
+  assert.equal(scrollCalls[2].el, cards[5]);
+  assert.deepEqual({ ...scrollCalls[2].opts }, { block: 'nearest', inline: 'nearest' });
 });

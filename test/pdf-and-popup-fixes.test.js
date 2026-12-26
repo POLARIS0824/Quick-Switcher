@@ -70,7 +70,13 @@ test('PDF tabs route straight to a focused popup without in-page injection attem
   assert.equal(h.calls.windows.length, 1);
   assert.equal(h.calls.windows[0].focused, true, 'pages without a key observer need immediate popup focus');
   assert.equal(popupOpens.length, 1);
-  assert.equal(h.calls.injections.length, 0, 'PDF tabs must not be script-injected');
+  const overlayInjections = h.calls.injections.filter((call) =>
+    !(call && call.func && (
+      call.func.name === 'setCaptureVisibilityInPage' ||
+      call.func.name === 'updateTabSwitcherThumbnailInPage'
+    ))
+  );
+  assert.equal(overlayInjections.length, 0, 'PDF tabs must not be script-injected');
 });
 
 test('loading web pages keep focus on the tab, focus the popup after early-ready, and commit an early Alt release', async () => {

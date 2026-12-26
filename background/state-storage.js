@@ -24,6 +24,7 @@
     const getStorageArea = typeof opts.getStorageArea === 'function' ? opts.getStorageArea : () => null;
     const getRuntimeError = typeof opts.getRuntimeError === 'function' ? opts.getRuntimeError : () => null;
     const beforeHydrate = typeof opts.beforeHydrate === 'function' ? opts.beforeHydrate : null;
+    const onStorageSnapshot = typeof opts.onStorageSnapshot === 'function' ? opts.onStorageSnapshot : null;
     const tracker = opts.tracker || null;
 
     let stateLoaded = false;
@@ -575,6 +576,13 @@
             return false;
           }
           const rawItems = readResult.items;
+          if (onStorageSnapshot) {
+            try {
+              onStorageSnapshot(rawItems, storageArea);
+            } catch (error) {
+              // Ignore snapshot observer errors so state hydration still completes.
+            }
+          }
           const snapshot = parseHydrationSnapshot(rawItems);
           const hadDirtyBeforeLoad = dirtyStackBeforeLoad || dirtyThumbnailsBeforeLoad;
           if (snapshot) {

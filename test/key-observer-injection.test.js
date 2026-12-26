@@ -132,3 +132,97 @@ test('tab removal cleans up injected cache and in-flight map', () => {
   assert.equal(manager.keyObserverInjectedTabIds.has(40), false);
   assert.equal(manager.keyObserverInFlightByTabId.has(40), false);
 });
+
+test('armTabSwitcherShortcutReleaseObserverOnTab records static observer success without executeScript', async () => {
+  const sentMessages = [];
+  const h = createBackgroundHarness({
+    configure(chrome) {
+      chrome.tabs.sendMessage = (tabId, message, cb) => {
+        sentMessages.push({ tabId, action: message.action });
+        cb({ ok: true });
+      };
+    }
+  });
+  await h.flush();
+
+  const tab = { id: 50, windowId: 1, status: 'complete', url: 'https://example.com' };
+  h.run('armTabSwitcherShortcutReleaseObserverOnTab')(tab, {
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10000
+  });
+  await h.flush();
+
+  assert.equal(sentMessages.length, 1);
+  assert.equal(h.calls.injections.length, 0, 'static observer hit must not call executeScript');
+  assert.equal(h.run('keyObserverInjectedTabIds.has(50)'), true);
+});
+
+test('armTabSwitcherShortcutReleaseObserverOnTab lazily injects KEY_OBSERVER_FILES and re-arms on failure', async () => {
+  let observerInjected = false;
+  const armAttempts = [];
+  const h = createBackgroundHarness({
+    configure(chrome, clock) {
+      chrome.tabs.sendMessage = (tabId, message, cb) => {
+        armAttempts.push({ tabId, action: message.action, injected: observerInjected });
+        if (!observerInjected) {
+          chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+          cb(undefined);
+          chrome.runtime.lastError = null;
+          return;
+        }
+        cb({ ok: true });
+      };
+      chrome.scripting.executeScript = (options, cb) => {
+        h.calls.injections.push(options);
+        clock.setTimeout(() => {
+          if (Array.isArray(options.files) && options.files.includes('content/key-observer.js')) {
+            observerInjected = true;
+          }
+          cb([{ result: { ok: true } }]);
+        }, 0);
+      };
+    }
+  });
+  await h.flush();
+
+  const tab = { id: 60, windowId: 1, status: 'complete', url: 'https://example.com/pre-install' };
+  h.run('armTabSwitcherShortcutReleaseObserverOnTab')(tab, {
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10000
+  });
+  await h.tick(0);
+
+  assert.equal(h.calls.injections.length, 1, 'missing observer triggers lazy KEY_OBSERVER_FILES injection');
+  assert.equal(h.calls.injections[0].target.tabId, 60);
+  assert.equal(h.calls.injections[0].target.allFrames, true);
+  assert.deepEqual(armAttempts, [
+    { tabId: 60, action: 'armTabSwitcherShortcutRelease', injected: false },
+    { tabId: 60, action: 'armTabSwitcherShortcutRelease', injected: true }
+  ], 're-sends armTabSwitcherShortcutRelease once injection succeeds');
+  assert.equal(h.run('keyObserverInjectedTabIds.has(60)'), true);
+});
+
+test('armTabSwitcherShortcutReleaseObserverOnTab skips lazy injection for discarded, loading, restricted, and extension-page tabs', async () => {
+  const h = createBackgroundHarness({
+    configure(chrome) {
+      chrome.tabs.sendMessage = (_tabId, _message, cb) => {
+        chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
+        cb(undefined);
+        chrome.runtime.lastError = null;
+      };
+    }
+  });
+  await h.flush();
+
+  const arm = h.run('armTabSwitcherShortcutReleaseObserverOnTab');
+  const message = { action: 'armTabSwitcherShortcutRelease', keys: ['Alt'], commandStartedAt: 10000 };
+  arm({ id: 70, windowId: 1, status: 'complete', discarded: true, url: 'https://example.com' }, message);
+  arm({ id: 71, windowId: 1, status: 'loading', url: 'https://example.com' }, message);
+  arm({ id: 72, windowId: 1, status: 'complete', url: 'chrome://settings/' }, message);
+  arm({ id: 73, windowId: 1, status: 'complete', url: 'chrome-extension://test-extension/pages/onboarding.html' }, message);
+  await h.flush();
+
+  assert.equal(h.calls.injections.length, 0, 'guarded tabs must never trigger lazy executeScript injection');
+});

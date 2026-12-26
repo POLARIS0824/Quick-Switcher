@@ -750,3 +750,91 @@ test('extension port delegates arm to the shared observer without duplicate rela
   const relays = sandbox.getSentMessages().filter(item => item.message.action === 'notifyTabSwitcherShortcutModifierReleased');
   assert.equal(relays.length, 1);
 });
+
+test('content/key-observer.js: bufferedOnly leaves observer unarmed for future keyup while returning ok: true', () => {
+  const sandbox = createKeyObserverSandbox(10000);
+  // First arm normally, then switch to bufferedOnly to verify it clears any prior armed mask
+  sandbox.receiveRuntimeMessage({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10000,
+    bufferedOnly: false
+  });
+  const response = sandbox.receiveRuntimeMessage({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10000,
+    bufferedOnly: true
+  });
+  assert.equal(response && response.ok, true);
+
+  sandbox.advanceTime(150);
+  sandbox.dispatchKeyup({ key: 'Alt', code: 'AltLeft', altKey: false });
+
+  const relays = sandbox.getSentMessages().filter(
+    (item) => item.message && item.message.action === 'notifyTabSwitcherShortcutModifierReleased'
+  );
+  assert.equal(relays.length, 0, 'bufferedOnly arming must not relay future keyup events');
+});
+
+test('content/key-observer.js: bufferedOnly still replays a pre-mount release within 80ms drift or after commandStartedAt', () => {
+  // Case 1: Pre-command release within 80ms drift
+  const driftSandbox = createKeyObserverSandbox(10000);
+  driftSandbox.setTime(10020);
+  driftSandbox.dispatchKeyup({ key: 'Alt', code: 'AltLeft', altKey: false });
+  driftSandbox.setTime(10060);
+  const driftResp = driftSandbox.receiveRuntimeMessage({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10060,
+    bufferedOnly: true
+  });
+  assert.equal(driftResp && driftResp.ok, true);
+  assert.equal(
+    driftSandbox.getSentMessages().filter((m) => m.message.action === 'notifyTabSwitcherShortcutModifierReleased').length,
+    1
+  );
+
+  // Case 2: Release after commandStartedAt, before panel mounts
+  const postSandbox = createKeyObserverSandbox(20000);
+  postSandbox.dispatchKeydown({ key: 'Alt', code: 'AltLeft', altKey: true });
+  postSandbox.advanceTime(25);
+  postSandbox.dispatchKeyup({ key: 'Alt', code: 'AltLeft', altKey: false });
+  postSandbox.advanceTime(25);
+  const postResp = postSandbox.receiveRuntimeMessage({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 20010,
+    bufferedOnly: true
+  });
+  assert.equal(postResp && postResp.ok, true);
+  const postRelays = postSandbox.getSentMessages().filter(
+    (m) => m.message && m.message.action === 'notifyTabSwitcherShortcutModifierReleased'
+  );
+  assert.equal(postRelays.length, 1);
+  assert.equal(postRelays[0].message.key, 'Alt');
+
+  // Subsequent keyup must not fire again
+  postSandbox.advanceTime(100);
+  postSandbox.dispatchKeyup({ key: 'Alt', code: 'AltLeft', altKey: false });
+  assert.equal(
+    postSandbox.getSentMessages().filter((m) => m.message.action === 'notifyTabSwitcherShortcutModifierReleased').length,
+    1
+  );
+});
+
+test('pages/page-bridge.js: passes bufferedOnly through to observer.arm unchanged', () => {
+  const sandbox = createPageBridgeSandbox(10000);
+  sandbox.receivePortMessage({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: 10000,
+    bufferedOnly: true
+  });
+  sandbox.advanceTime(100);
+  sandbox.dispatchKeyup({ key: 'Alt', code: 'AltLeft', altKey: false });
+  const relays = sandbox.getSentMessages().filter(
+    (item) => item.message && item.message.action === 'notifyTabSwitcherShortcutModifierReleased'
+  );
+  assert.equal(relays.length, 0, 'page-bridge must forward bufferedOnly to observer.arm');
+});

@@ -6,18 +6,12 @@
   <link rel="stylesheet" href="theme-tokens.css">
   <link rel="stylesheet" href="focus.css">
   <style>
-    :root {
-      --accent-blue: #2563eb;
-      --accent-violet: #7c3aed;
-      --accent-teal: #0d9488;
-      --accent-orange: #ea580c;
-      --accent-pink: #db2777;
-    }
     * {
       box-sizing: border-box;
     }
     body {
       width: 328px;
+      max-width: 100%;
       margin: 0;
       padding: 14px 16px 12px;
       font: 13px/1.5 system-ui, "Segoe UI", -apple-system, sans-serif;
@@ -26,8 +20,10 @@
     }
     header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
       margin-bottom: 3px;
     }
     .header-left {
@@ -116,6 +112,7 @@
       display: flex;
       flex-direction: column;
       gap: 1px;
+      min-width: 0;
     }
     .switch-desc {
       font-size: 11px;
@@ -131,9 +128,13 @@
     }
     .switch input {
       opacity: 0;
-      width: 0;
-      height: 0;
       position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      z-index: 1;
+      cursor: pointer;
     }
     .slider {
       position: absolute;
@@ -150,7 +151,7 @@
       width: 16px;
       left: 2px;
       bottom: 2px;
-      background-color: white;
+      background-color: var(--color-switch-thumb);
       transition: 180ms cubic-bezier(0.4, 0, 0.2, 1);
       border-radius: 50%;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
@@ -171,6 +172,7 @@
     }
     .setting-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -217,7 +219,7 @@
       font: inherit;
       font-size: 11.5px;
       font-weight: 500;
-      border: 0;
+      border: 1px solid transparent;
       background: transparent;
       color: var(--color-text-muted);
       min-width: 24px;
@@ -230,11 +232,12 @@
       justify-content: center;
       gap: 4px;
       user-select: none;
-      transition: background 130ms ease, color 130ms ease, box-shadow 130ms ease;
+      transition: background 130ms ease, color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
     }
     .segmented-input:checked + .segmented-btn,
     .segmented-btn[data-selected="true"] {
       background: var(--color-surface-selected);
+      border-color: var(--color-selected-border);
       color: var(--color-text-primary);
       font-weight: 600;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
@@ -307,7 +310,7 @@
       gap: 8px;
       align-items: flex-start;
       padding: 7px 10px;
-      border: 1px solid var(--color-border-strong);
+      border: 1px solid var(--color-control-border);
       border-radius: 8px;
       cursor: pointer;
       background: var(--color-surface-card);
@@ -346,7 +349,7 @@
       font: inherit;
       font-size: 12px;
       padding: 3px 6px;
-      border: 1px solid var(--color-border-strong);
+      border: 1px solid var(--color-control-border);
       border-radius: 6px;
       background: var(--color-surface-input);
       color: inherit;
@@ -359,6 +362,7 @@
     }
     .log-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -368,7 +372,7 @@
       font-size: 11.5px;
       min-height: 24px;
       padding: 4px 10px;
-      border: 1px solid var(--color-border-strong);
+      border: 1px solid var(--color-control-border);
       border-radius: 6px;
       background: var(--color-surface-input);
       color: var(--color-text-secondary);
@@ -409,6 +413,7 @@
     }
     footer {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -481,20 +486,20 @@
     <div class="card-section">
       <div class="switch-row">
         <label for="enabled" class="switch-label" id="enabled-label"></label>
-        <label class="switch">
+        <span class="switch">
           <input type="checkbox" id="enabled">
           <span class="slider"></span>
-        </label>
+        </span>
       </div>
       <div class="switch-row">
         <div class="switch-text-col">
           <label for="showCloseButton" class="switch-label" id="show-close-button-label"></label>
           <span class="switch-desc" id="show-close-button-desc"></span>
         </div>
-        <label class="switch">
-          <input type="checkbox" id="showCloseButton">
+        <span class="switch">
+          <input type="checkbox" id="showCloseButton" aria-describedby="show-close-button-desc">
           <span class="slider"></span>
-        </label>
+        </span>
       </div>
     </div>
 

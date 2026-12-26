@@ -20,15 +20,23 @@ function extensionPage(existingHost = false, openDuringStateQuery = false) {
   const replies = [];
   const requests = new Map();
   const root = { dataset: {} };
+  const window = { location: { href: tab.url }, addEventListener() {},
+    setTimeout: h.context.setTimeout, clearTimeout: h.context.clearTimeout };
   let host = null;
   function createHost() {
     let visibility = 'visible';
     let priority = 'important';
-    host = { id: HOST_ID, dataset: {}, style: {
+    host = { id: HOST_ID, isConnected: true, dataset: {}, style: {
       getPropertyValue: () => visibility, getPropertyPriority: () => priority,
       setProperty: (_key, value, importance) => { visibility = value; priority = importance || ''; },
       removeProperty: () => { visibility = ''; priority = ''; }
     }};
+    const stateKey = '_quickswitchTabSwitcherHostState_2026_unique_';
+    const state = window[stateKey] || { activeHost: null, closing: false, ownedHosts: new WeakSet() };
+    state.ownedHosts.add(host);
+    state.activeHost = host;
+    state.closing = false;
+    window[stateKey] = state;
   }
   if (existingHost) createHost();
   const pagePort = { onMessage: event(), onDisconnect: event() };
@@ -36,15 +44,13 @@ function extensionPage(existingHost = false, openDuringStateQuery = false) {
     onMessage: event(), onDisconnect: event() };
   backgroundPort.postMessage = request => {
     requests.set(request.requestId, request);
+    if (openDuringStateQuery && request.action === 'setTabSwitcherCaptureVisibility' && request.hidden) createHost();
     pagePort.onMessage.emit(request);
-    if (openDuringStateQuery && request.action === 'getOpenTabSwitcherState') createHost();
   };
   pagePort.postMessage = response => {
     replies.push(response);
     backgroundPort.onMessage.emit(response);
   };
-  const window = { location: { href: tab.url }, addEventListener() {},
-    setTimeout: h.context.setTimeout, clearTimeout: h.context.clearTimeout };
   const document = { documentElement: root, title: 'Guide',
     getElementById: id => id === HOST_ID ? host : null };
   const chrome = { runtime: { id: 'test-extension', onMessage: event(), connect() {

@@ -125,12 +125,19 @@ function isBrowserInternalUrl(url) {
     lower.startsWith('about:');
 }
 
+const CHROME_EXTENSION_URL_PREFIX = 'chrome-extension://';
+
 function isOwnExtensionPageUrl(url) {
   if (!url || !chrome || !chrome.runtime || !chrome.runtime.id) {
     return false;
   }
+  const normalizedUrl = typeof url === 'string' ? url.trim() : String(url).trim();
+  if (!normalizedUrl ||
+      normalizedUrl.slice(0, CHROME_EXTENSION_URL_PREFIX.length).toLowerCase() !== CHROME_EXTENSION_URL_PREFIX) {
+    return false;
+  }
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(normalizedUrl);
     return parsed.protocol === 'chrome-extension:' && parsed.hostname === chrome.runtime.id;
   } catch (error) {
     return false;
@@ -333,11 +340,19 @@ const sessionStateStorage = STATE_STORAGE.createSessionStateStorage({
       });
     }
     return ok;
-  })
+  }),
+  onStorageSnapshot: (rawItems, storageArea) => {
+    if (chrome && chrome.storage && storageArea === chrome.storage.session) {
+      sessionCoordinator.hydrateDeferredCloseIndex(rawItems);
+    }
+  }
 });
 
 function ensureTabSwitcherStateLoaded() {
-  return sessionStateStorage.ensureLoaded();
+  return Promise.all([
+    sessionStateStorage.ensureLoaded(),
+    ensurePendingKeyObserverTabIdsLoaded()
+  ]).then(([stateOk]) => stateOk);
 }
 
 function applyTrackerSettings() {
@@ -449,10 +464,15 @@ ensureSwitcherSettingsLoaded();
 
 const DEBUG_LOGS_STORAGE_KEY = 'quickswitch_debug_logs';
 const DEBUG_LOGS_MAX_ENTRIES = 100;
+const DEBUG_LOGS_PERSIST_DELAY_MS = 5000;
+const DEBUG_LOG_INCOGNITO_TAB_ID_KEYS = Object.freeze(['tabId', 'activeTabId', 'hostTabId', 'targetId']);
+const DEBUG_LOG_ENTRY_KEYS = new Set(['time', 'timestamp', 'level', 'category', 'message', 'details']);
 const debugLogsMemoryCache = [];
 let debugLogsLoaded = false;
 let debugLogsLoadPromise = null;
 let debugLogsGeneration = 0;
+let debugLogsDirty = false;
+let debugLogsWriteSeq = 0;
 let debugLogsPersistTimer = null;
 let debugLogsStorageMutationChain = Promise.resolve(true);
 
@@ -462,6 +482,45 @@ function queueDebugLogsStorageMutation(mutation) {
   return pending;
 }
 
+function didSanitizeChangeDebugLogEntry(raw, sanitized) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return true;
+  }
+  const rawKeys = Object.keys(raw);
+  for (let i = 0; i < rawKeys.length; i++) {
+    if (!DEBUG_LOG_ENTRY_KEYS.has(rawKeys[i])) {
+      return true;
+    }
+  }
+  if (
+    raw.time !== sanitized.time ||
+    raw.timestamp !== sanitized.timestamp ||
+    raw.level !== sanitized.level ||
+    raw.category !== sanitized.category ||
+    raw.message !== sanitized.message
+  ) {
+    return true;
+  }
+  if (sanitized.details === undefined) {
+    return raw.details !== undefined;
+  }
+  if (!raw.details || typeof raw.details !== 'object' || Array.isArray(raw.details)) {
+    return true;
+  }
+  const rawDetailKeys = Object.keys(raw.details);
+  const sanitizedDetailKeys = Object.keys(sanitized.details);
+  if (rawDetailKeys.length !== sanitizedDetailKeys.length) {
+    return true;
+  }
+  for (let i = 0; i < sanitizedDetailKeys.length; i++) {
+    const key = sanitizedDetailKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(raw.details, key) || raw.details[key] !== sanitized.details[key]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isIncognitoDebugLogContext(details) {
   if (!details || typeof details !== 'object') {
     return false;
@@ -469,14 +528,30 @@ function isIncognitoDebugLogContext(details) {
   if (details.incognito === true) {
     return true;
   }
+  let hasNumericTabId = false;
+  for (let i = 0; i < DEBUG_LOG_INCOGNITO_TAB_ID_KEYS.length; i++) {
+    if (typeof details[DEBUG_LOG_INCOGNITO_TAB_ID_KEYS[i]] === 'number') {
+      hasNumericTabId = true;
+      break;
+    }
+  }
+  if (!hasNumericTabId) {
+    return false;
+  }
   const incognitoStack = incognitoRecentTabTracker.getStackSnapshot();
   if (!incognitoStack.length) {
     return false;
   }
-  const incognitoIds = new Set(incognitoStack.map((item) => item && item.id));
-  for (const key of ['tabId', 'activeTabId', 'hostTabId', 'targetId']) {
-    if (typeof details[key] === 'number' && incognitoIds.has(details[key])) {
-      return true;
+  for (let i = 0; i < DEBUG_LOG_INCOGNITO_TAB_ID_KEYS.length; i++) {
+    const tabId = details[DEBUG_LOG_INCOGNITO_TAB_ID_KEYS[i]];
+    if (typeof tabId !== 'number') {
+      continue;
+    }
+    for (let j = 0; j < incognitoStack.length; j++) {
+      const item = incognitoStack[j];
+      if (item && item.id === tabId) {
+        return true;
+      }
     }
   }
   return false;
@@ -492,30 +567,48 @@ function appendDebugLog(category, message, details, level = 'info') {
   if (debugLogsMemoryCache.length > DEBUG_LOGS_MAX_ENTRIES) {
     debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length - DEBUG_LOGS_MAX_ENTRIES);
   }
+  debugLogsDirty = true;
+  debugLogsWriteSeq++;
+  ensureDebugLogsLoaded();
   schedulePersistDebugLogs();
 }
 
 function schedulePersistDebugLogs() {
-  if (debugLogsPersistTimer) {
+  if (!debugLogsDirty) {
     return;
+  }
+  ensureDebugLogsLoaded();
+  if (debugLogsPersistTimer) {
+    clearTimeout(debugLogsPersistTimer);
+    debugLogsPersistTimer = null;
   }
   const generation = debugLogsGeneration;
   debugLogsPersistTimer = setTimeout(() => {
     debugLogsPersistTimer = null;
     ensureDebugLogsLoaded().then(ok => {
-      if (!ok || generation !== debugLogsGeneration || !chrome || !chrome.storage || !chrome.storage.local) return;
+      if (!ok || !debugLogsDirty || generation !== debugLogsGeneration || !chrome || !chrome.storage || !chrome.storage.local) return;
       queueDebugLogsStorageMutation(() => {
-        if (generation !== debugLogsGeneration) return false;
+        if (!debugLogsDirty || generation !== debugLogsGeneration) return false;
+        const writeSeq = debugLogsWriteSeq;
+        const snapshot = debugLogsMemoryCache.slice();
         return new Promise(resolve => {
           try {
-            chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: debugLogsMemoryCache.slice() }, () => {
-              resolve(!(chrome.runtime && chrome.runtime.lastError));
+            chrome.storage.local.set({ [DEBUG_LOGS_STORAGE_KEY]: snapshot }, () => {
+              const succeeded = !(chrome.runtime && chrome.runtime.lastError);
+              if (succeeded && generation === debugLogsGeneration) {
+                if (debugLogsWriteSeq === writeSeq) {
+                  debugLogsDirty = false;
+                } else if (!debugLogsPersistTimer) {
+                  schedulePersistDebugLogs();
+                }
+              }
+              resolve(succeeded);
             });
           } catch (error) { resolve(false); }
         });
       });
     });
-  }, 200);
+  }, DEBUG_LOGS_PERSIST_DELAY_MS);
 }
 
 function loadInitialDebugLogs() {
@@ -537,10 +630,23 @@ function loadInitialDebugLogs() {
         }
         const stored = res && Array.isArray(res[DEBUG_LOGS_STORAGE_KEY]) ? res[DEBUG_LOGS_STORAGE_KEY] : [];
         if (!debugLogsLoaded) {
-          const combined = stored.concat(debugLogsMemoryCache).map(QuickSwitchDebugLogs.sanitizeEntry);
+          const hadBufferedEntries = debugLogsMemoryCache.length > 0;
+          let sanitizationChanged = stored.length > DEBUG_LOGS_MAX_ENTRIES;
+          const sanitizedStored = stored.map((entry) => {
+            const sanitized = QuickSwitchDebugLogs.sanitizeEntry(entry);
+            if (!sanitizationChanged && didSanitizeChangeDebugLogEntry(entry, sanitized)) {
+              sanitizationChanged = true;
+            }
+            return sanitized;
+          });
+          const combined = sanitizedStored.concat(debugLogsMemoryCache);
           debugLogsMemoryCache.splice(0, debugLogsMemoryCache.length, ...combined.slice(-DEBUG_LOGS_MAX_ENTRIES));
           debugLogsLoaded = true;
-          if (stored.length) schedulePersistDebugLogs();
+          if (sanitizationChanged || hadBufferedEntries) {
+            debugLogsDirty = true;
+            debugLogsWriteSeq++;
+            schedulePersistDebugLogs();
+          }
         }
         resolve(true);
       });
@@ -560,8 +666,6 @@ function ensureDebugLogsLoaded() {
   });
   return pending;
 }
-
-ensureDebugLogsLoaded();
 
 function getPortSenderTabId(port) {
   const senderTab = port && port.sender && port.sender.tab ? port.sender.tab : null;
@@ -773,33 +877,69 @@ function postTabSwitcherMessageToExtensionPage(tab, message, callback) {
   return true;
 }
 
-function getOpenTabSwitcherStateInPage(hostId) {
-  const host = document.getElementById(hostId);
+function getOpenTabSwitcherStateInPage(_hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
   return {
     ok: true,
-    open: Boolean(host && (!host.dataset || host.dataset.closing !== 'true'))
+    open: Boolean(owned && connected && state.closing !== true)
   };
 }
 
-function updateTabSwitcherThumbnailInPage(update, hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
+function updateTabSwitcherThumbnailInPage(update, _hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherUpdateThumbnail !== 'function') {
     return { ok: false, reason: 'tab_switcher_host_missing' };
   }
   return host._quickswitchTabSwitcherUpdateThumbnail(update) || { ok: true };
 }
 
-function updateTabSwitcherFaviconsInPage(payload, hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
+function updateTabSwitcherFaviconsInPage(payload, _hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherUpdateFavicons !== 'function') {
     return { ok: false, reason: 'tab_switcher_host_missing' };
   }
   return host._quickswitchTabSwitcherUpdateFavicons(payload) || { ok: true };
 }
 
-function commitOpenTabSwitcherFromShortcutReleaseInPage(hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
+function commitOpenTabSwitcherFromShortcutReleaseInPage(_hostId) {
+  const state = window._quickswitchTabSwitcherHostState_2026_unique_;
+  const host = state && typeof state === 'object' ? state.activeHost : null;
+  const owned = Boolean(
+    host &&
+    (!state.ownedHosts || typeof state.ownedHosts.has !== 'function' || state.ownedHosts.has(host))
+  );
+  const connected = Boolean(
+    host &&
+    (typeof host.isConnected === 'boolean' ? host.isConnected : Boolean(host.parentNode))
+  );
+  if (!owned || !connected || typeof host._quickswitchTabSwitcherCommitFromShortcutRelease !== 'function') {
     return { ok: false, committed: false };
   }
   return {
@@ -817,10 +957,16 @@ function normalizeTabSwitcherHostOkResponse(response) {
 }
 
 function normalizeTabSwitcherCommitResponse(response) {
-  if (!response || response.ok !== true || typeof response.committed !== 'boolean') {
+  if (!response || typeof response.committed !== 'boolean') {
     return null;
   }
-  return response.committed === true;
+  if (response.ok === true) {
+    return response.committed === true;
+  }
+  if (response.ok === false && response.committed === false) {
+    return false;
+  }
+  return null;
 }
 
 function normalizeOpenTabSwitcherStateResponse(response) {
@@ -939,6 +1085,9 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
   if (!chrome || !chrome.tabs || typeof chrome.tabs.sendMessage !== 'function') {
     return allowScriptFallback ? runScriptFallback() : Promise.resolve(fallbackValue);
   }
+  if (allowScriptFallback && !panelInjectedTabIds.has(tabId)) {
+    return runScriptFallback();
+  }
   return new Promise((resolve) => {
     try {
       chrome.tabs.sendMessage(tabId, payload, (response) => {
@@ -953,6 +1102,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
           resolve(fallbackValue);
           return;
         }
+        panelInjectedTabIds.delete(tabId);
         runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
       });
     } catch (error) {
@@ -960,6 +1110,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
         resolve(fallbackValue);
         return;
       }
+      panelInjectedTabIds.delete(tabId);
       runScriptFallback().then(resolve).catch(() => resolve(fallbackValue));
     }
   });
@@ -1122,12 +1273,15 @@ function removeRecentSwitcherTab(tabId) {
 }
 
 const FAVICON_CACHE_MAX_ENTRIES = 128;
+const FAVICON_NEGATIVE_CACHE_MAX_ENTRIES = 128;
+const FAVICON_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const FAVICON_FETCH_TIMEOUT_MS = 120;
 const FAVICON_REMOTE_FETCH_TIMEOUT_MS = 3000;
 const FAVICON_MAX_BYTES = 256 * 1024;
 const OWN_EXTENSION_ICON_CACHE_KEY = '__quickswitch_own_extension_icon__';
 const DEFAULT_FAVICON_PROBE_PAGE_URL = 'https://quickswitch-default-favicon-probe.invalid/';
 const faviconDataUrlCache = new Map();
+const faviconNegativeCache = new Map();
 const faviconFetchInFlight = new Map();
 let defaultServiceFaviconDataUrlPromise = null;
 
@@ -1147,7 +1301,160 @@ function getOwnFaviconServiceUrl(pageUrl) {
   return `${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(resolved)}&size=32`;
 }
 
-function getRemoteFaviconFallbackUrl(tab) {
+function parseIpv4Octets(hostname) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!match) {
+    return null;
+  }
+  const octets = [
+    Number(match[1]),
+    Number(match[2]),
+    Number(match[3]),
+    Number(match[4])
+  ];
+  for (let i = 0; i < octets.length; i += 1) {
+    if (!Number.isInteger(octets[i]) || octets[i] < 0 || octets[i] > 255) {
+      return null;
+    }
+  }
+  return octets;
+}
+
+function isPrivateOrLoopbackIpv4(octets) {
+  if (!octets || octets.length !== 4) {
+    return true;
+  }
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) {
+    return true;
+  }
+  if (a === 169 && b === 254) {
+    return true;
+  }
+  if (a === 172 && b >= 16 && b <= 31) {
+    return true;
+  }
+  if (a === 192 && b === 168) {
+    return true;
+  }
+  if (a === 100 && b >= 64 && b <= 127) {
+    return true;
+  }
+  return false;
+}
+
+function parseIpv6Groups(rawAddress) {
+  let addr = String(rawAddress || '').trim().toLowerCase();
+  if (addr.startsWith('[') && addr.endsWith(']')) {
+    addr = addr.slice(1, -1);
+  }
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx !== -1) {
+    addr = addr.slice(0, zoneIdx);
+  }
+  if (!addr) {
+    return null;
+  }
+  // Normalize embedded IPv4 tail (e.g. ::ffff:127.0.0.1) into two 16-bit hex groups.
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const ipv4 = parseIpv4Octets(addr.slice(lastColon + 1));
+    if (!ipv4) {
+      return null;
+    }
+    const hi = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const lo = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const parts = addr.split('::');
+  if (parts.length > 2) {
+    return null;
+  }
+  const parseSide = (side) => {
+    if (!side) {
+      return [];
+    }
+    const tokens = side.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!/^[0-9a-f]{1,4}$/.test(tokens[i])) {
+        return null;
+      }
+      out.push(parseInt(tokens[i], 16));
+    }
+    return out;
+  };
+  const left = parseSide(parts[0]);
+  const right = parts.length === 2 ? parseSide(parts[1]) : [];
+  if (!left || !right) {
+    return null;
+  }
+  if (parts.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) {
+    return null;
+  }
+  return left.concat(new Array(missing).fill(0), right);
+}
+
+function isPrivateOrLoopbackIpv6(rawAddress) {
+  const groups = parseIpv6Groups(rawAddress);
+  if (!groups) {
+    return true;
+  }
+  const isAllZeroPrefix5 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0;
+  // Unspecified (::) and loopback (::1)
+  if (isAllZeroPrefix5 && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) {
+    return true;
+  }
+  // Unique local fc00::/7
+  if ((groups[0] & 0xfe00) === 0xfc00) {
+    return true;
+  }
+  // Link-local fe80::/10
+  if ((groups[0] & 0xffc0) === 0xfe80) {
+    return true;
+  }
+  // Reject all IPv4-mapped IPv6 literals (::ffff:0:0/96)
+  if (isAllZeroPrefix5 && groups[5] === 0xffff) {
+    return true;
+  }
+  // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
+  if (isAllZeroPrefix5 && groups[5] === 0) {
+    const octets = [
+      (groups[6] >> 8) & 0xff,
+      groups[6] & 0xff,
+      (groups[7] >> 8) & 0xff,
+      groups[7] & 0xff
+    ];
+    if (isPrivateOrLoopbackIpv4(octets)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPrivateOrLoopbackHostname(hostname) {
+  const normalized = String(hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!normalized) {
+    return true;
+  }
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) {
+    return true;
+  }
+  if ((normalized.startsWith('[') && normalized.endsWith(']')) || normalized.includes(':')) {
+    return isPrivateOrLoopbackIpv6(normalized);
+  }
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) {
+    return isPrivateOrLoopbackIpv4(ipv4);
+  }
+  return false;
+}
+
+function getRemoteFaviconFallbackUrl(tab, pageUrl) {
   if (!tab || tab.incognito === true || typeof tab.favIconUrl !== 'string') {
     return '';
   }
@@ -1155,12 +1462,54 @@ function getRemoteFaviconFallbackUrl(tab) {
   if (!raw || raw.startsWith('data:image/')) {
     return '';
   }
+  const resolvedTabUrl = String(pageUrl || getResolvedTabUrl(tab) || '').trim();
+  if (!resolvedTabUrl) {
+    return '';
+  }
   try {
-    const protocol = String(new URL(raw).protocol || '').toLowerCase();
+    const tabParsed = new URL(resolvedTabUrl);
+    const tabProtocol = String(tabParsed.protocol || '').toLowerCase();
+    if ((tabProtocol !== 'http:' && tabProtocol !== 'https:') || !tabParsed.origin || tabParsed.origin === 'null') {
+      return '';
+    }
+    const favParsed = new URL(raw);
+    const favProtocol = String(favParsed.protocol || '').toLowerCase();
+    if (favProtocol !== 'http:' && favProtocol !== 'https:') {
+      return '';
+    }
+    if (favParsed.username || favParsed.password) {
+      return '';
+    }
+    if (tabProtocol === 'https:' && favProtocol !== 'https:') {
+      return '';
+    }
+    if (favParsed.origin !== tabParsed.origin) {
+      return '';
+    }
+    if (isPrivateOrLoopbackHostname(favParsed.hostname)) {
+      return '';
+    }
+    return favParsed.href;
+  } catch (error) {
+    return '';
+  }
+}
+
+function normalizeHttpFaviconUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return '';
+  }
+  const raw = rawUrl.trim();
+  if (!raw || raw.startsWith('data:image/')) {
+    return '';
+  }
+  try {
+    const parsed = new URL(raw);
+    const protocol = String(parsed.protocol || '').toLowerCase();
     if (protocol !== 'http:' && protocol !== 'https:') {
       return '';
     }
-    return raw;
+    return parsed.href;
   } catch (error) {
     return '';
   }
@@ -1180,6 +1529,7 @@ function setCachedFaviconDataUrl(cacheKey, dataUrl) {
   if (!cacheKey || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
     return;
   }
+  faviconNegativeCache.delete(cacheKey);
   if (faviconDataUrlCache.has(cacheKey)) {
     faviconDataUrlCache.delete(cacheKey);
   }
@@ -1193,11 +1543,45 @@ function setCachedFaviconDataUrl(cacheKey, dataUrl) {
   faviconDataUrlCache.set(cacheKey, dataUrl);
 }
 
+function hasFreshNegativeFaviconCacheEntry(cacheKey) {
+  if (!cacheKey || !faviconNegativeCache.has(cacheKey)) {
+    return false;
+  }
+  const expiresAt = faviconNegativeCache.get(cacheKey);
+  if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
+    faviconNegativeCache.delete(cacheKey);
+    return false;
+  }
+  faviconNegativeCache.delete(cacheKey);
+  faviconNegativeCache.set(cacheKey, expiresAt);
+  return true;
+}
+
+function setNegativeFaviconCacheEntry(cacheKey) {
+  if (!cacheKey) {
+    return;
+  }
+  const expiresAt = Date.now() + FAVICON_NEGATIVE_CACHE_TTL_MS;
+  if (faviconNegativeCache.has(cacheKey)) {
+    faviconNegativeCache.delete(cacheKey);
+  }
+  while (faviconNegativeCache.size >= FAVICON_NEGATIVE_CACHE_MAX_ENTRIES) {
+    const oldestKey = faviconNegativeCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    faviconNegativeCache.delete(oldestKey);
+  }
+  faviconNegativeCache.set(cacheKey, expiresAt);
+}
+
 function arrayBufferToBase64(buffer) {
   if (!buffer || !buffer.byteLength || typeof btoa !== 'function') {
     return '';
   }
-  const bytes = new Uint8Array(buffer);
+  const bytes = ArrayBuffer.isView(buffer)
+    ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+    : new Uint8Array(buffer);
   if (!bytes.length || bytes.length > FAVICON_MAX_BYTES) {
     return '';
   }
@@ -1263,7 +1647,81 @@ function sniffFaviconMimeType(bytes, rawContentType) {
   if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<body')) {
     return '';
   }
-  return 'image/png';
+  return '';
+}
+
+async function readResponseBytesWithLimit(response, maxBytes, controller) {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (!step || step.done) {
+          break;
+        }
+        const value = step.value;
+        if (!value) {
+          continue;
+        }
+        const chunk = ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : new Uint8Array(value);
+        if (!chunk.byteLength) {
+          continue;
+        }
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          if (typeof reader.cancel === 'function') {
+            try {
+              await Promise.resolve(reader.cancel()).catch(() => {});
+            } catch (cancelError) {
+              // Ignore cancel errors.
+            }
+          }
+          if (controller) {
+            try {
+              controller.abort();
+            } catch (abortError) {
+              // Ignore abort errors.
+            }
+          }
+          return null;
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      if (typeof reader.releaseLock === 'function') {
+        try {
+          reader.releaseLock();
+        } catch (releaseError) {
+          // Ignore releaseLock errors.
+        }
+      }
+    }
+    if (!totalBytes) {
+      return null;
+    }
+    if (chunks.length === 1) {
+      return chunks[0];
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      combined.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    return combined;
+  }
+  if (typeof response.arrayBuffer === 'function') {
+    const buffer = await response.arrayBuffer();
+    if (!buffer || !buffer.byteLength || buffer.byteLength > maxBytes) {
+      return null;
+    }
+    return new Uint8Array(buffer);
+  }
+  return null;
 }
 
 async function fetchFaviconResult(url, options) {
@@ -1276,7 +1734,7 @@ async function fetchFaviconResult(url, options) {
   try {
     let fetchOptions;
     if (opts && opts.remote === true) {
-      fetchOptions = { credentials: 'omit' };
+      fetchOptions = { credentials: 'omit', redirect: 'error' };
       if (typeof AbortController === 'function') {
         controller = new AbortController();
         fetchOptions.signal = controller.signal;
@@ -1293,22 +1751,46 @@ async function fetchFaviconResult(url, options) {
       }
     }
     const response = fetchOptions ? await fetch(url, fetchOptions) : await fetch(url);
-    if (!response || !response.ok || typeof response.arrayBuffer !== 'function') {
+    const hasReadableBody = Boolean(response && response.body && typeof response.body.getReader === 'function');
+    const hasArrayBuffer = Boolean(response && typeof response.arrayBuffer === 'function');
+    if (!response || !response.ok || (!hasReadableBody && !hasArrayBuffer)) {
       return { dataUrl: '', rawContentType: '' };
     }
     const rawContentType = response.headers && typeof response.headers.get === 'function'
       ? String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
       : '';
-    const buffer = await response.arrayBuffer();
-    if (!buffer || !buffer.byteLength || buffer.byteLength > FAVICON_MAX_BYTES) {
+    const rawContentLength = response.headers && typeof response.headers.get === 'function'
+      ? String(response.headers.get('content-length') || '').trim()
+      : '';
+    if (rawContentLength) {
+      const parsedLength = Number(rawContentLength);
+      if (Number.isFinite(parsedLength) && parsedLength > FAVICON_MAX_BYTES) {
+        if (response.body && typeof response.body.cancel === 'function') {
+          try {
+            Promise.resolve(response.body.cancel()).catch(() => {});
+          } catch (cancelError) {
+            // Ignore cancel errors.
+          }
+        }
+        if (controller) {
+          try {
+            controller.abort();
+          } catch (abortError) {
+            // Ignore abort errors.
+          }
+        }
+        return { dataUrl: '', rawContentType };
+      }
+    }
+    const bytes = await readResponseBytesWithLimit(response, FAVICON_MAX_BYTES, controller);
+    if (!bytes || !bytes.byteLength || bytes.byteLength > FAVICON_MAX_BYTES) {
       return { dataUrl: '', rawContentType };
     }
-    const bytes = new Uint8Array(buffer);
     const mimeType = sniffFaviconMimeType(bytes, rawContentType);
     if (!mimeType) {
       return { dataUrl: '', rawContentType };
     }
-    const base64 = arrayBufferToBase64(buffer);
+    const base64 = arrayBufferToBase64(bytes);
     if (!base64) {
       return { dataUrl: '', rawContentType };
     }
@@ -1349,6 +1831,9 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
   if (cached) {
     return Promise.resolve(cached);
   }
+  if (hasFreshNegativeFaviconCacheEntry(cacheKey)) {
+    return Promise.resolve('');
+  }
   if (faviconFetchInFlight.has(cacheKey)) {
     return faviconFetchInFlight.get(cacheKey);
   }
@@ -1373,6 +1858,8 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
     }
     if (dataUrl) {
       setCachedFaviconDataUrl(cacheKey, dataUrl);
+    } else {
+      setNegativeFaviconCacheEntry(cacheKey);
     }
     return dataUrl;
   };
@@ -1403,12 +1890,12 @@ function getSwitcherFaviconFetchTarget(tab, url) {
     return null;
   }
   const serviceUrl = getOwnFaviconServiceUrl(resolved);
-  const fallbackFetchUrl = getRemoteFaviconFallbackUrl(tab);
+  const fallbackFetchUrl = getRemoteFaviconFallbackUrl(tab, resolved);
   if (!serviceUrl && !fallbackFetchUrl) {
     return null;
   }
   return {
-    cacheKey: resolved,
+    cacheKey: fallbackFetchUrl || resolved,
     fetchUrl: serviceUrl,
     fallbackFetchUrl
   };
@@ -1459,25 +1946,39 @@ async function resolveFaviconsForSwitcherItems(items, tabList, isIncognito, opti
   const timeoutMs = options && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs
     : FAVICON_FETCH_TIMEOUT_MS;
-  const tasks = list.map((item) => {
+  const targetsByCacheKey = new Map();
+  list.forEach((item) => {
     if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
-      return null;
+      return;
     }
     const sourceTab = tabsById.get(item.id) || { id: item.id, url: item.url, incognito: false };
     if (sourceTab.incognito === true) {
-      return null;
+      return;
     }
     const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
-    if (!target) {
-      return null;
+    if (!target || hasFreshNegativeFaviconCacheEntry(target.cacheKey)) {
+      return;
     }
-    return fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
-      if (dataUrl && dataUrl.startsWith('data:image/')) {
-        item.favIconUrl = dataUrl;
-      }
-      return Boolean(dataUrl);
-    });
-  }).filter(Boolean);
+    let group = targetsByCacheKey.get(target.cacheKey);
+    if (!group) {
+      group = { target, items: [] };
+      targetsByCacheKey.set(target.cacheKey, group);
+    }
+    group.items.push(item);
+  });
+  const tasks = [];
+  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
+    tasks.push(
+      fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
+        if (dataUrl && dataUrl.startsWith('data:image/')) {
+          groupItems.forEach((item) => {
+            item.favIconUrl = dataUrl;
+          });
+        }
+        return Boolean(dataUrl);
+      })
+    );
+  });
   if (!tasks.length) {
     return list;
   }
@@ -1496,7 +1997,7 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
       tabsById.set(tab.id, tab);
     }
   });
-  const pendingTargets = [];
+  const targetsByCacheKey = new Map();
   list.forEach((item) => {
     if (!item || (typeof item.favIconUrl === 'string' && item.favIconUrl.startsWith('data:image/'))) {
       return;
@@ -1506,12 +2007,17 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
       return;
     }
     const target = getSwitcherFaviconFetchTarget(sourceTab, item.url);
-    if (!target) {
+    if (!target || hasFreshNegativeFaviconCacheEntry(target.cacheKey)) {
       return;
     }
-    pendingTargets.push({ item, target });
+    let group = targetsByCacheKey.get(target.cacheKey);
+    if (!group) {
+      group = { target, items: [] };
+      targetsByCacheKey.set(target.cacheKey, group);
+    }
+    group.items.push(item);
   });
-  if (!pendingTargets.length) {
+  if (!targetsByCacheKey.size) {
     return null;
   }
 
@@ -1527,24 +2033,24 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
     activePanelSessionByHostTabId.get(hostTab.id) === sessionId
   );
 
-  pendingTargets.forEach(({ item, target }) => {
+  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
     fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
       if (cancelled || !dataUrl || !dataUrl.startsWith('data:image/')) {
         return;
       }
-      const update = {
+      const updates = groupItems.map((item) => ({
         tabId: item.id,
         url: item.url,
         favIconUrl: dataUrl
-      };
+      }));
       if (mountedHostTab) {
         if (!isSessionActiveForHost(mountedHostTab)) {
           return;
         }
-        postTabSwitcherFaviconUpdates(mountedHostTab, [update], sessionId);
+        postTabSwitcherFaviconUpdates(mountedHostTab, updates, sessionId);
         return;
       }
-      readyUpdates.push(update);
+      readyUpdates.push(...updates);
     }).catch(() => {});
   });
 
@@ -1595,26 +2101,84 @@ function normalizeSwitcherTabForPayload(tab, currentTabId) {
   };
 }
 
+function selectRecentTabsFallbackLazily(tabs, limit, shouldIncludeTab) {
+  const requestedLimit = Number.isFinite(Number(limit)) && Number(limit) > 0
+    ? Math.floor(Number(limit))
+    : 0;
+  if (!requestedLimit || !Array.isArray(tabs) || tabs.length === 0) {
+    return [];
+  }
+  const heap = [];
+  for (let index = 0; index < tabs.length; index += 1) {
+    const tab = tabs[index];
+    if (tab && typeof tab.id === 'number') {
+      heap.push({
+        tab,
+        lastAccessed: Number(tab.lastAccessed) || 0,
+        index
+      });
+    }
+  }
+  const isHigherPriority = (a, b) => (
+    a.lastAccessed !== b.lastAccessed
+      ? a.lastAccessed > b.lastAccessed
+      : a.index < b.index
+  );
+  const siftDown = (startIndex) => {
+    const length = heap.length;
+    let index = startIndex;
+    while (true) {
+      const left = (index << 1) + 1;
+      const right = left + 1;
+      let best = index;
+      if (left < length && isHigherPriority(heap[left], heap[best])) {
+        best = left;
+      }
+      if (right < length && isHigherPriority(heap[right], heap[best])) {
+        best = right;
+      }
+      if (best === index) {
+        break;
+      }
+      const tmp = heap[index];
+      heap[index] = heap[best];
+      heap[best] = tmp;
+      index = best;
+    }
+  };
+  for (let i = (heap.length >> 1) - 1; i >= 0; i -= 1) {
+    siftDown(i);
+  }
+  const selected = [];
+  while (selected.length < requestedLimit && heap.length > 0) {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length > 0) {
+      heap[0] = last;
+      siftDown(0);
+    }
+    if (!shouldIncludeTab(top.tab)) {
+      continue;
+    }
+    selected.push(top.tab);
+  }
+  return selected;
+}
+
 function getRecentTabsForSwitcher(tabList, currentTabId, isIncognito) {
   const targetIncognito = Boolean(isIncognito);
-  const normalizedTabs = (Array.isArray(tabList) ? tabList : [])
-    .filter((tab) => Boolean(tab && tab.incognito) === targetIncognito)
-    .map((tab) => ({
-      ...tab,
-      url: getResolvedTabUrl(tab)
-    }))
-    .filter(shouldTrackSwitcherTab);
+  const tabs = Array.isArray(tabList) ? tabList : [];
   const tracker = targetIncognito ? incognitoRecentTabTracker : recentTabTracker;
   if (tracker && typeof tracker.getRecentTabs === 'function') {
     return tracker
-      .getRecentTabs(normalizedTabs, { limit: panelTabCountCache })
+      .getRecentTabs(tabs, { limit: panelTabCountCache })
       .map((tab) => normalizeSwitcherTabForPayload(tab, currentTabId))
       .filter(Boolean);
   }
-  return normalizedTabs
-    .slice()
-    .sort((a, b) => (Number(b.lastAccessed) || 0) - (Number(a.lastAccessed) || 0))
-    .slice(0, panelTabCountCache)
+  const shouldIncludeTab = targetIncognito
+    ? shouldTrackIncognitoSwitcherTab
+    : shouldTrackNormalSwitcherTab;
+  return selectRecentTabsFallbackLazily(tabs, panelTabCountCache, shouldIncludeTab)
     .map((tab) => normalizeSwitcherTabForPayload(tab, currentTabId))
     .filter(Boolean);
 }
@@ -1628,9 +2192,183 @@ function getDefaultSwitcherSelectedIndex(items, currentTabId) {
   return currentIndex === 0 ? 1 : 0;
 }
 
+const PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY = 'key_observer_pending_tab_ids';
+
 const keyObserverInjectedTabIds = new Set();
 const keyObserverInFlightByTabId = new Map();
+const pendingKeyObserverTabIds = new Set();
+const pendingKeyObserverClearedBeforeLoad = new Set();
+let pendingKeyObserverStateLoaded = false;
+let pendingKeyObserverLoadPromise = null;
+let pendingKeyObserverHasStoredValue = false;
+let pendingKeyObserverAuthoritative = false;
 const panelInjectedTabIds = new Set();
+
+function getPendingKeyObserverStorageArea() {
+  return chrome && chrome.storage && chrome.storage.session
+    ? chrome.storage.session
+    : null;
+}
+
+function persistPendingKeyObserverTabIds() {
+  const storageArea = getPendingKeyObserverStorageArea();
+  if (!storageArea) {
+    return;
+  }
+  if (pendingKeyObserverTabIds.size === 0) {
+    if (!pendingKeyObserverHasStoredValue) {
+      return;
+    }
+    pendingKeyObserverHasStoredValue = false;
+    try {
+      if (typeof storageArea.remove === 'function') {
+        storageArea.remove(PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      } else if (typeof storageArea.set === 'function') {
+        storageArea.set({ [PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]: [] }, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
+      }
+    } catch (error) {
+      // Fall back to in-memory tracking if session storage throws.
+    }
+    return;
+  }
+  if (typeof storageArea.set !== 'function') {
+    return;
+  }
+  pendingKeyObserverHasStoredValue = true;
+  try {
+    storageArea.set({
+      [PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]: Array.from(pendingKeyObserverTabIds)
+    }, () => {
+      void (chrome.runtime && chrome.runtime.lastError);
+    });
+  } catch (error) {
+    // Fall back to in-memory tracking if session storage throws.
+  }
+}
+
+function ensurePendingKeyObserverTabIdsLoaded() {
+  if (pendingKeyObserverStateLoaded || pendingKeyObserverAuthoritative) {
+    pendingKeyObserverStateLoaded = true;
+    return Promise.resolve(true);
+  }
+  if (pendingKeyObserverLoadPromise) {
+    return pendingKeyObserverLoadPromise;
+  }
+  const storageArea = getPendingKeyObserverStorageArea();
+  if (!storageArea || typeof storageArea.get !== 'function') {
+    pendingKeyObserverStateLoaded = true;
+    return Promise.resolve(false);
+  }
+  pendingKeyObserverLoadPromise = new Promise((resolve) => {
+    try {
+      storageArea.get([PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY], (result) => {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          resolve(false);
+          return;
+        }
+        if (pendingKeyObserverAuthoritative) {
+          pendingKeyObserverStateLoaded = true;
+          pendingKeyObserverClearedBeforeLoad.clear();
+          resolve(true);
+          return;
+        }
+        const rawList = result && typeof result === 'object'
+          ? result[PENDING_KEY_OBSERVER_TAB_IDS_STORAGE_KEY]
+          : null;
+        const hasStoredList = Array.isArray(rawList) && rawList.length > 0;
+        let prunedAny = false;
+        if (hasStoredList) {
+          pendingKeyObserverHasStoredValue = true;
+          rawList.forEach((id) => {
+            if (!Number.isInteger(id) || id < 0) {
+              prunedAny = true;
+              return;
+            }
+            if (keyObserverInjectedTabIds.has(id) || pendingKeyObserverClearedBeforeLoad.has(id)) {
+              prunedAny = true;
+              return;
+            }
+            pendingKeyObserverTabIds.add(id);
+          });
+        }
+        pendingKeyObserverClearedBeforeLoad.clear();
+        pendingKeyObserverStateLoaded = true;
+        if (prunedAny) {
+          persistPendingKeyObserverTabIds();
+        }
+        resolve(true);
+      });
+    } catch (error) {
+      pendingKeyObserverStateLoaded = true;
+      resolve(false);
+    }
+  }).finally(() => {
+    pendingKeyObserverLoadPromise = null;
+  });
+  return pendingKeyObserverLoadPromise;
+}
+
+function clearPendingKeyObserverTabId(tabId) {
+  if (typeof tabId !== 'number') {
+    return false;
+  }
+  if (!pendingKeyObserverStateLoaded) {
+    pendingKeyObserverClearedBeforeLoad.add(tabId);
+  }
+  if (!pendingKeyObserverTabIds.delete(tabId)) {
+    return false;
+  }
+  persistPendingKeyObserverTabIds();
+  return true;
+}
+
+function setPendingKeyObserverTabIds(tabIds) {
+  pendingKeyObserverAuthoritative = true;
+  pendingKeyObserverStateLoaded = true;
+  pendingKeyObserverClearedBeforeLoad.clear();
+  const nextSet = new Set();
+  if (Array.isArray(tabIds)) {
+    tabIds.forEach((id) => {
+      if (Number.isInteger(id) && id >= 0 && !keyObserverInjectedTabIds.has(id)) {
+        nextSet.add(id);
+      }
+    });
+  }
+  let changed = nextSet.size !== pendingKeyObserverTabIds.size;
+  if (!changed) {
+    for (const id of nextSet) {
+      if (!pendingKeyObserverTabIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed && !(nextSet.size === 0 && pendingKeyObserverHasStoredValue)) {
+    return false;
+  }
+  pendingKeyObserverTabIds.clear();
+  nextSet.forEach((id) => pendingKeyObserverTabIds.add(id));
+  persistPendingKeyObserverTabIds();
+  return true;
+}
+
+function isEligibleKeyObserverTab(tab) {
+  if (!tab || typeof tab.id !== 'number' || tab.discarded === true) {
+    return false;
+  }
+  if (isTabSwitcherExtensionPageMessageTarget(tab)) {
+    return false;
+  }
+  const url = getResolvedTabUrl(tab);
+  if (!url || isBrowserInternalUrl(url) || isLikelyPdfUrl(url) || !canOpenOverlayOnUrl(url)) {
+    return false;
+  }
+  return true;
+}
 
 function raceWithTimeout(promise, timeoutMs) {
   return new Promise((resolve) => {
@@ -1682,6 +2420,7 @@ function injectShortcutKeyObserverFiles(tab) {
           : '';
         if (!error) {
           keyObserverInjectedTabIds.add(tab.id);
+          clearPendingKeyObserverTabId(tab.id);
           resolveInjection(true);
         } else {
           resolveInjection(false);
@@ -1726,26 +2465,36 @@ function prepareShortcutKeyObserversInOpenTabs() {
     if (chrome.runtime && chrome.runtime.lastError) {
       return;
     }
+    const pendingIds = [];
     (Array.isArray(tabs) ? tabs : []).forEach((tab) => {
-      if (!tab || typeof tab.id !== 'number' || tab.discarded === true) {
-        return;
-      }
-      if (isTabSwitcherExtensionPageMessageTarget(tab)) {
-        return;
-      }
-      const url = getResolvedTabUrl(tab);
-      if (!url || isBrowserInternalUrl(url) || isLikelyPdfUrl(url) || !canOpenOverlayOnUrl(url)) {
+      if (!isEligibleKeyObserverTab(tab)) {
         return;
       }
       if (keyObserverInjectedTabIds.has(tab.id)) {
         return;
       }
-      // Inject even into still-loading pages: after an extension reload the
-      // previous context's observer is dead, and the new manifest script only
-      // runs at document_start of future navigations.
-      injectShortcutKeyObserverFiles(tab).catch(() => false);
+      if (tab.active === true) {
+        // Inject immediately into active tabs (including still-loading pages):
+        // after an extension reload the previous context's observer is dead,
+        // and the new manifest script only runs at document_start of future navigations.
+        injectShortcutKeyObserverFiles(tab).catch(() => false);
+      } else {
+        pendingIds.push(tab.id);
+      }
     });
+    setPendingKeyObserverTabIds(pendingIds);
   });
+}
+
+function maybeInjectPendingShortcutKeyObserver(tab) {
+  if (!tab || typeof tab.id !== 'number' || !pendingKeyObserverTabIds.has(tab.id)) {
+    return;
+  }
+  if (!isEligibleKeyObserverTab(tab) || keyObserverInjectedTabIds.has(tab.id)) {
+    clearPendingKeyObserverTabId(tab.id);
+    return;
+  }
+  injectShortcutKeyObserverFiles(tab).catch(() => false);
 }
 
 function advanceExistingTabSwitcherOnTab(tab, source, callback) {
@@ -1781,10 +2530,12 @@ function advanceExistingTabSwitcherOnTab(tab, source, callback) {
       action: 'advanceOpenTabSwitcherFromCommand',
       offset: 1
     }, (response) => {
-      const didAdvance = !(chrome.runtime && chrome.runtime.lastError) &&
-        response &&
-        response.ok === true &&
-        response.advanced === true;
+      const hasLiveListener = !(chrome.runtime && chrome.runtime.lastError) &&
+        Boolean(response && response.ok === true);
+      if (hasLiveListener) {
+        panelInjectedTabIds.add(tab.id);
+      }
+      const didAdvance = Boolean(hasLiveListener && response.advanced === true);
       finish(didAdvance);
     });
   } catch (error) {
@@ -1969,6 +2720,7 @@ function commitOpenTabSwitcherInWindow(windowId, source) {
       if (didCommit === true) {
         activePanelSessionByHostTabId.delete(hostTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(hostTab.id);
+        sessionCoordinator.recordWindowSettled([windowId, hostTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([windowId, hostTab.windowId, ...clearedWinIds]);
       }
       return didCommit === true;
@@ -1978,20 +2730,29 @@ function commitOpenTabSwitcherInWindow(windowId, source) {
     .then((hostTab) => finishCommit(hostTab));
   const knownHostTabId = tabSwitcherHostTabIdByWindowId.get(windowId);
   if (typeof knownHostTabId !== 'number') {
+    if (sessionCoordinator.hasRecentlySettledWindow(windowId)) {
+      return Promise.resolve(false);
+    }
     return findAndCommit().catch(() => false);
   }
   return getTabForTabSwitcherCommit(knownHostTabId)
-    .then((hostTab) => finishCommit(hostTab))
-    .then((didCommit) => {
+    .then((hostTab) => finishCommit(hostTab).then((didCommit) => ({ hostTab, didCommit })))
+    .then(({ hostTab, didCommit }) => {
       if (didCommit === true) {
         return true;
       }
+      const clearedWinIds = sessionCoordinator.clearHostForTabId(knownHostTabId);
       if (tabSwitcherHostTabIdByWindowId.get(windowId) === knownHostTabId) {
         tabSwitcherHostTabIdByWindowId.delete(windowId);
       }
-      return findAndCommit();
+      sessionCoordinator.recordWindowSettled([
+        windowId,
+        hostTab && hostTab.windowId,
+        ...clearedWinIds
+      ]);
+      return false;
     })
-    .catch(() => findAndCommit().catch(() => false));
+    .catch(() => false);
 }
 
 function getConfiguredTabSwitcherShortcut(callback) {
@@ -2066,8 +2827,37 @@ function armTabSwitcherShortcutReleaseObserverOnTab(tab, message) {
     return;
   }
   try {
-    chrome.tabs.sendMessage(tab.id, message, () => {
-      void (chrome.runtime && chrome.runtime.lastError);
+    chrome.tabs.sendMessage(tab.id, message, (response) => {
+      const armed = !(chrome.runtime && chrome.runtime.lastError) &&
+        Boolean(response && response.ok === true);
+      if (armed) {
+        keyObserverInjectedTabIds.add(tab.id);
+        clearPendingKeyObserverTabId(tab.id);
+        return;
+      }
+      if (tab.discarded === true ||
+          tab.status === 'loading' ||
+          !canHostSwitcherSurface(tab) ||
+          isTabSwitcherExtensionPageMessageTarget(tab)) {
+        return;
+      }
+      injectShortcutKeyObserverFiles(tab).then((injected) => {
+        if (!injected) {
+          return;
+        }
+        try {
+          chrome.tabs.sendMessage(tab.id, message, (retryResponse) => {
+            const retryArmed = !(chrome.runtime && chrome.runtime.lastError) &&
+              Boolean(retryResponse && retryResponse.ok === true);
+            if (retryArmed) {
+              keyObserverInjectedTabIds.add(tab.id);
+              clearPendingKeyObserverTabId(tab.id);
+            }
+          });
+        } catch (error) {
+          // Ignore tabs that closed or navigated while injecting.
+        }
+      }).catch(() => {});
     });
   } catch (error) {
     // Restricted tabs simply cannot participate in the release relay.
@@ -2079,11 +2869,18 @@ function armTabSwitcherShortcutReleaseObservers(activeTab, shortcut, commandStar
   if (!keys.length) {
     return;
   }
-  const message = {
+  const baseMessage = {
     action: 'armTabSwitcherShortcutRelease',
     keys,
     commandStartedAt: Number(commandStartedAt) || 0
   };
+  const isActiveHost = Boolean(
+    activeTab &&
+    hostTab &&
+    typeof activeTab.id === 'number' &&
+    typeof hostTab.id === 'number' &&
+    activeTab.id === hostTab.id
+  );
   const uniqueTargets = [];
   const seenIds = new Set();
   [activeTab, hostTab].forEach((candidate) => {
@@ -2098,7 +2895,11 @@ function armTabSwitcherShortcutReleaseObservers(activeTab, shortcut, commandStar
   ].filter((id) => typeof id === 'number');
   sessionCoordinator.recordArmedTabs(windowIds, uniqueTargets);
   uniqueTargets.forEach((target) => {
-    armTabSwitcherShortcutReleaseObserverOnTab(target, message);
+    const bufferedOnly = isActiveHost && target.id === hostTab.id;
+    armTabSwitcherShortcutReleaseObserverOnTab(target, {
+      ...baseMessage,
+      bufferedOnly
+    });
   });
 }
 
@@ -2599,7 +3400,9 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
   };
   const runSwitcherScript = (tabZoomFactor) => {
     const switcherContext = buildSwitcherContext(tabZoomFactor);
-    if (!panelInjectedTabIds.has(hostTab.id) ||
+    const isBorrowedHostTarget = Boolean(context && context.isBorrowedHost) ||
+      Boolean(context && typeof context.currentTabId === 'number' && context.currentTabId !== hostTab.id);
+    if ((!panelInjectedTabIds.has(hostTab.id) && !isBorrowedHostTarget) ||
         !chrome ||
         !chrome.tabs ||
         typeof chrome.tabs.sendMessage !== 'function') {
@@ -2692,7 +3495,6 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
   if (!tab || typeof tab.id !== 'number') {
     return;
   }
-  const shortcutObserverReady = prepareShortcutKeyObserver(tab);
   const activeTabZoomReady = (canHostSwitcherSurface(tab) && !isTabSwitcherExtensionPageMessageTarget(tab))
     ? queryTabZoomFactor(tab.id)
     : Promise.resolve(null);
@@ -2761,7 +3563,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
     const tabQueryReady = (prefetched && prefetched.tabQueryReady) ||
       queryAllTabs();
 
-    Promise.all([startupStateReady, tabQueryReady, shortcutReady, shortcutObserverReady, settingsReady, activeTabZoomReady]).then(async (results) => {
+    Promise.all([startupStateReady, tabQueryReady, shortcutReady, settingsReady, activeTabZoomReady]).then(async (results) => {
       if (!tabSwitcherEnabledCache) {
         sessionCoordinator.clearHostForWindow(tab.windowId);
         finishOpeningGuard();
@@ -2771,7 +3573,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
       const shortcut = typeof results[2] === 'string' && results[2]
         ? results[2]
         : FALLBACK_TAB_SWITCHER_SHORTCUT;
-      const prefetchedActiveTabZoom = Number(results[5]);
+      const prefetchedActiveTabZoom = Number(results[4]);
       if (tabQuery.error) {
         finishOpeningGuard();
         return;
@@ -2781,7 +3583,7 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
       const canActiveTabRelayByUrl = canActiveTabRelayShortcutRelease(activeTab);
       const canActiveTabRelayRelease = canActiveTabRelayByUrl && (
         activeTab.status === 'loading' ||
-        results[3] === true ||
+        keyObserverInjectedTabIds.has(activeTab.id) ||
         isOwnExtensionPageUrl(getResolvedTabUrl(activeTab))
       );
       const shouldFocusPopupImmediately = (reason) => {
@@ -3112,6 +3914,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       const finishClear = () => {
         debugLogsGeneration++;
         debugLogsLoaded = true;
+        debugLogsDirty = false;
         clearTimeout(debugLogsPersistTimer);
         debugLogsPersistTimer = null;
         debugLogsMemoryCache.length = 0;
@@ -3142,6 +3945,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       const senderTab = sender && sender.tab ? sender.tab : null;
       if (senderTab && typeof senderTab.windowId === 'number') {
         const clearedWinIds = sessionCoordinator.clearHostForWindow(senderTab.windowId);
+        sessionCoordinator.recordWindowSettled([senderTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, request.windowId, ...clearedWinIds]);
       }
       if (senderTab && typeof senderTab.id === 'number') {
@@ -3226,6 +4030,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
       if (senderTab && typeof senderTab.id === 'number') {
         activePanelSessionByHostTabId.delete(senderTab.id);
         const clearedWinIds = sessionCoordinator.clearHostForTabId(senderTab.id);
+        sessionCoordinator.recordWindowSettled([senderTab.windowId, ...clearedWinIds]);
         disarmShortcutReleaseObserversForWindows([senderTab.windowId, ...clearedWinIds]);
         borrowedOrigin = sessionCoordinator.consumeBorrowedOrigin(senderTab.id);
       }
@@ -3300,6 +4105,7 @@ if (chrome && chrome.tabs && chrome.tabs.onActivated) {
           return;
         }
         ensureTabSwitcherStateLoaded().catch(() => {}).finally(() => {
+          maybeInjectPendingShortcutKeyObserver(tab);
           recordRecentSwitcherTab(tab);
           scheduleSwitcherThumbnailCapture(tab, 'activated');
         });
@@ -3327,6 +4133,7 @@ if (chrome && chrome.windows && chrome.windows.onFocusChanged) {
         return;
       }
       ensureTabSwitcherStateLoaded().catch(() => {}).finally(() => {
+        maybeInjectPendingShortcutKeyObserver(tab);
         recordRecentSwitcherTab(tab);
         scheduleSwitcherThumbnailCapture(tab, 'window-focus');
       });
@@ -3342,6 +4149,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     closingSwitcherPopupTabIds.delete(tabId);
     internalSwitcherHostActivationTabIds.delete(tabId);
     keyObserverInjectedTabIds.delete(tabId);
+    clearPendingKeyObserverTabId(tabId);
     panelInjectedTabIds.delete(tabId);
     activePanelSessionByHostTabId.delete(tabId);
     tabCaptureGenerationByTabId.delete(tabId);
@@ -3369,6 +4177,7 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
     }
     if (changeInfo.status === 'loading') {
       keyObserverInjectedTabIds.delete(tabId);
+      clearPendingKeyObserverTabId(tabId);
       panelInjectedTabIds.delete(tabId);
       activePanelSessionByHostTabId.delete(tabId);
     }
@@ -3376,12 +4185,32 @@ if (chrome && chrome.tabs && chrome.tabs.onUpdated) {
       clearSwitcherThumbnailPriority(tabId);
       if (tab) {
         updateRecentSwitcherTab(tab);
+        if (tab.incognito !== true) {
+          const nextResolvedUrl = getResolvedTabUrl(tab);
+          if (nextResolvedUrl) {
+            faviconNegativeCache.delete(nextResolvedUrl);
+          }
+          const changedUrl = changeInfo.url.trim();
+          if (changedUrl && changedUrl !== nextResolvedUrl) {
+            faviconNegativeCache.delete(changedUrl);
+          }
+          const normalizedTabFavIconUrl = normalizeHttpFaviconUrl(tab.favIconUrl);
+          if (normalizedTabFavIconUrl) {
+            faviconNegativeCache.delete(normalizedTabFavIconUrl);
+          }
+        }
       }
     }
     if (typeof changeInfo.favIconUrl === 'string' && changeInfo.favIconUrl.trim() && tab && tab.incognito !== true) {
       const updatedUrl = getResolvedTabUrl(tab);
       if (updatedUrl) {
         faviconDataUrlCache.delete(updatedUrl);
+        faviconNegativeCache.delete(updatedUrl);
+      }
+      const normalizedFavIconUrl = normalizeHttpFaviconUrl(changeInfo.favIconUrl);
+      if (normalizedFavIconUrl) {
+        faviconDataUrlCache.delete(normalizedFavIconUrl);
+        faviconNegativeCache.delete(normalizedFavIconUrl);
       }
     }
     if (tab && tab.active === true && (typeof changeInfo.title === 'string' || typeof changeInfo.favIconUrl === 'string')) {
@@ -3405,12 +4234,6 @@ if (chrome && chrome.runtime && chrome.runtime.onInstalled) {
         chrome.tabs.create({ url: chrome.runtime.getURL('pages/onboarding.html') });
       }
     }
-  });
-}
-
-if (chrome && chrome.runtime && chrome.runtime.onStartup) {
-  chrome.runtime.onStartup.addListener(() => {
-    prepareShortcutKeyObserversInOpenTabs();
   });
 }
 

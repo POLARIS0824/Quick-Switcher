@@ -17,11 +17,17 @@ function setup() {
   function newHost(visibility = '', priority = '') {
     const values = { visibility };
     const priorities = { visibility: priority };
-    host = { id: 'panel', dataset: {}, style: {
+    host = { id: 'panel', isConnected: true, dataset: {}, style: {
       getPropertyValue: key => values[key] || '', getPropertyPriority: key => priorities[key] || '',
       setProperty: (key, value, importance) => { values[key] = value; priorities[key] = importance || ''; },
       removeProperty: key => { delete values[key]; delete priorities[key]; }
     }};
+    const stateKey = '_quickswitchTabSwitcherHostState_2026_unique_';
+    const state = window[stateKey] || { activeHost: null, closing: false, ownedHosts: new WeakSet() };
+    state.ownedHosts.add(host);
+    state.activeHost = host;
+    state.closing = false;
+    window[stateKey] = state;
     return host;
   }
   function tick(ms) { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } }

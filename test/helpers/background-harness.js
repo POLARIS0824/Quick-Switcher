@@ -30,7 +30,7 @@ function createBackgroundHarness(options = {}) {
       onMessage: event(), onConnect: event(), onInstalled: event(), onStartup: event() },
     storage,
     commands: { onCommand: event(), getAll: cb => cb([{ name: 'show-tab-switcher', shortcut: 'Alt+Q' }]) },
-    scripting: { executeScript: (options, cb) => { calls.injections.push(options); cb([{ result: { ok: true } }]); } },
+    scripting: { executeScript: (options, cb) => { calls.injections.push(options); cb([{ result: { ok: true, open: false, committed: false, expiresAt: now + 2000, hiddenExistingHost: false, captureWasActive: true } }]); } },
     tabs: {
       onActivated: event(), onUpdated: event(), onRemoved: event(),
       query: (query, cb) => cb([...tabs.values()].filter(tab =>

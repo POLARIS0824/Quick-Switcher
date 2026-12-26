@@ -15,6 +15,7 @@
   const I18N = {
     zh: {
       pageTitle: '欢迎使用 QuickSwitcher - 使用指南',
+      langSwitchLabel: '语言切换',
       heroSubtitle: '极速、优雅的键盘优先最近标签切换器，配备实时网页缩略图与自适应毛玻璃面板。',
       titleShortcuts: '操作快捷键',
       actionOpen: '呼出面板 / 步进切换',
@@ -49,6 +50,7 @@
     },
     en: {
       pageTitle: 'Welcome to QuickSwitcher - User Guide',
+      langSwitchLabel: 'Language Selector',
       heroSubtitle: 'Fast, elegant keyboard-first recent tab switcher with live page thumbnails and adaptive frosted glass UI.',
       titleShortcuts: 'Keyboard Shortcuts',
       actionOpen: 'Open Switcher / Step Forward',
@@ -177,15 +179,34 @@
     setElementText('link-issues', strings.linkIssues);
     setElementText('footer-copy', strings.footerCopy);
 
+    const langSwitch = document.getElementById('lang-switch');
     const btnZh = document.getElementById('lang-btn-zh');
     const btnEn = document.getElementById('lang-btn-en');
-    if (PAGE_A11Y && typeof PAGE_A11Y.syncToggleGroup === 'function') {
-      PAGE_A11Y.syncToggleGroup({ zh: btnZh, en: btnEn }, currentLang);
-    } else if (btnZh && btnEn) {
-      btnZh.classList.toggle('active', currentLang === 'zh');
-      btnZh.setAttribute('aria-pressed', currentLang === 'zh' ? 'true' : 'false');
-      btnEn.classList.toggle('active', currentLang === 'en');
-      btnEn.setAttribute('aria-pressed', currentLang === 'en' ? 'true' : 'false');
+    if (PAGE_A11Y && typeof PAGE_A11Y.syncLanguageSwitchGroup === 'function') {
+      PAGE_A11Y.syncLanguageSwitchGroup({
+        groupEl: langSwitch,
+        buttonsByLang: { zh: btnZh, en: btnEn },
+        activeLang: currentLang,
+        groupLabel: strings.langSwitchLabel
+      });
+    } else {
+      if (langSwitch && typeof langSwitch.setAttribute === 'function') {
+        langSwitch.setAttribute('aria-label', strings.langSwitchLabel);
+      }
+      if (PAGE_A11Y && typeof PAGE_A11Y.syncToggleGroup === 'function') {
+        PAGE_A11Y.syncToggleGroup({ zh: btnZh, en: btnEn }, currentLang);
+      } else if (btnZh && btnEn) {
+        btnZh.classList.toggle('active', currentLang === 'zh');
+        btnZh.setAttribute('aria-pressed', currentLang === 'zh' ? 'true' : 'false');
+        btnEn.classList.toggle('active', currentLang === 'en');
+        btnEn.setAttribute('aria-pressed', currentLang === 'en' ? 'true' : 'false');
+      }
+      if (btnZh && typeof btnZh.setAttribute === 'function') {
+        btnZh.setAttribute('lang', 'zh-CN');
+      }
+      if (btnEn && typeof btnEn.setAttribute === 'function') {
+        btnEn.setAttribute('lang', 'en');
+      }
     }
   }
 

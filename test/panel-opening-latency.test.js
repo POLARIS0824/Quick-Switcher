@@ -91,10 +91,11 @@ test('a delayed command capture queued behind another capture never hides an ope
   assert.equal(captureCallbacks.length, 1);
 });
 
-function setupAsyncWaveHarness() {
+function setupAsyncWaveHarness(options = {}) {
   const other = { ...active, id: 20, active: false, url: 'https://example.com/b', title: 'B' };
   let pendingWave = [];
   let panelInjectedInPage = false;
+  let keyObserverLoadedInPage = options.keyObserverLoaded !== false;
   let forceNextOpenMessageFailure = false;
   let page;
 
@@ -131,6 +132,17 @@ function setupAsyncWaveHarness() {
       };
       chrome.tabs.sendMessage = (tabId, request, cb) => {
         enqueueIpc(`tabs.sendMessage(${tabId}, ${request.action})`, () => {
+          if (request.action === 'armTabSwitcherShortcutRelease' ||
+              request.action === 'disarmTabSwitcherShortcutRelease') {
+            if (!keyObserverLoadedInPage) {
+              chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+              cb(undefined);
+              chrome.runtime.lastError = null;
+              return;
+            }
+            cb({ ok: true });
+            return;
+          }
           if (!panelInjectedInPage || (forceNextOpenMessageFailure && request.action === 'openTabSwitcherFromCommand')) {
             if (request.action === 'openTabSwitcherFromCommand') {
               forceNextOpenMessageFailure = false;
@@ -155,6 +167,9 @@ function setupAsyncWaveHarness() {
             }
             if (options.files.includes('content/panel.js')) {
               panelInjectedInPage = true;
+            }
+            if (options.files.includes('content/key-observer.js')) {
+              keyObserverLoadedInPage = true;
             }
           }
           let result;
@@ -300,4 +315,169 @@ test('panelInjectedTabIds clears on navigation/removal, falls back on stale mess
   h.run('panelInjectedTabIds.add(10)');
   h.chrome.tabs.onRemoved.emit(10);
   assert.equal(h.run('panelInjectedTabIds.has(10)'), false);
+});
+
+test('post-idle Alt+Q on a live tab runs 0 executeScript calls and opens via openTabSwitcherFromCommand', async () => {
+  const { h, page, getHost, drainWaves } = setupAsyncWaveHarness();
+  await drainWaves();
+
+  // First open loads panel.js into the tab, then close it via Escape.
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await drainWaves();
+  assert.ok(getHost(), 'panel renders on initial cold open');
+
+  page.mockWindow.dispatchWindowEvent({
+    type: 'keydown',
+    key: 'Escape',
+    isTrusted: true,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  await h.tick(300);
+  await drainWaves();
+  assert.equal(getHost(), undefined);
+
+  // Simulate MV3 service worker idle restart clearing volatile in-memory Sets.
+  h.run('panelInjectedTabIds.clear(); keyObserverInjectedTabIds.clear();');
+  assert.equal(h.run('panelInjectedTabIds.has(10)'), false);
+  assert.equal(h.run('keyObserverInjectedTabIds.has(10)'), false);
+
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  const postIdle = await drainWaves();
+
+  assert.ok(getHost(), 'panel renders after worker restart');
+  assert.equal(postIdle.renderWave, 3, `expected 3 waves before render post-idle, got ${postIdle.renderWave}`);
+  assert.equal(postIdle.waves.length, 4, `expected 4 total waves post-idle, got ${postIdle.waves.length}`);
+  assert.ok(
+    postIdle.waves.some(w => w.calls.includes('tabs.sendMessage(10, openTabSwitcherFromCommand)')),
+    'post-idle open must use openTabSwitcherFromCommand'
+  );
+  assert.equal(
+    postIdle.waves.some(w => w.calls.some(c => c.startsWith('scripting.executeScript'))),
+    false,
+    'post-idle open on a live tab must run 0 executeScript calls'
+  );
+  assert.equal(h.run('panelInjectedTabIds.has(10)'), true, 'advance reply re-populates panelInjectedTabIds');
+  assert.equal(h.run('keyObserverInjectedTabIds.has(10)'), true, 'arm reply re-populates keyObserverInjectedTabIds');
+});
+
+test('panel opening does not block on a slow 60ms allFrames key-observer injection', async () => {
+  let keyObserverInjectionCount = 0;
+  let panelOpenedAt = null;
+  const h = createBackgroundHarness({
+    tabs: [
+      active,
+      { ...active, id: 20, active: false, url: 'https://example.com/b', title: 'B' }
+    ],
+    configure(chrome, clock) {
+      chrome.tabs.sendMessage = (_tabId, request, cb) => {
+        if (request.action === 'advanceOpenTabSwitcherFromCommand') {
+          chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
+          cb(undefined);
+          chrome.runtime.lastError = null;
+          return;
+        }
+        if (request.action === 'armTabSwitcherShortcutRelease') {
+          cb({ ok: true });
+          return;
+        }
+        cb({ ok: true });
+      };
+      chrome.scripting.executeScript = (options, cb) => {
+        if (Array.isArray(options.files) && options.files.includes('content/key-observer.js')) {
+          keyObserverInjectionCount += 1;
+          clock.setTimeout(() => cb([{ result: { ok: true } }]), 60);
+          return;
+        }
+        if (options.func) {
+          panelOpenedAt = h.context.Date.now();
+        }
+        cb([{ result: { ok: true } }]);
+      };
+    }
+  });
+  await h.flush();
+
+  const startedAt = h.context.Date.now();
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+
+  assert.equal(keyObserverInjectionCount, 0, 'newly navigated tab must not eagerly inject KEY_OBSERVER_FILES');
+  assert.equal(panelOpenedAt, startedAt, 'panel opening must start at 0ms without waiting 50ms');
+});
+
+test('borrowed host tab after worker restart opens via openTabSwitcherFromCommand and falls back to executeScript when listener is absent', async () => {
+  const restrictedActive = {
+    id: 10,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'chrome://settings/',
+    title: 'Settings'
+  };
+  const hostTab = {
+    id: 20,
+    windowId: 1,
+    active: false,
+    status: 'complete',
+    url: 'https://example.com/host',
+    title: 'Host'
+  };
+  let hostHasLivePanelListener = true;
+  const openMessages = [];
+  const panelFileInjections = [];
+
+  const h = createBackgroundHarness({
+    tabs: [restrictedActive, hostTab],
+    settings: { specialHostMode: 'borrow' },
+    configure(chrome, clock) {
+      chrome.tabs.sendMessage = (tabId, request, cb) => {
+        if (request.action === 'openTabSwitcherFromCommand') {
+          openMessages.push(tabId);
+          if (tabId === hostTab.id && hostHasLivePanelListener) {
+            cb({ ok: true });
+            return;
+          }
+          chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+          cb(undefined);
+          chrome.runtime.lastError = null;
+          return;
+        }
+        if (request.action === 'armTabSwitcherShortcutRelease') {
+          cb({ ok: true });
+          return;
+        }
+        cb({ ok: true, open: false, advanced: false });
+      };
+      chrome.scripting.executeScript = (options, cb) => {
+        if (Array.isArray(options.files) && options.files.includes('content/panel.js')) {
+          panelFileInjections.push(options.target.tabId);
+        }
+        clock.setTimeout(() => cb([{ result: { ok: true } }]), 0);
+      };
+    }
+  });
+  await h.flush();
+  h.run('recordRecentSwitcherTab({ id: 20, windowId: 1, url: "https://example.com/host", title: "Host" })');
+
+  // 1. After SW restart (panelInjectedTabIds empty), live borrowed host opens via message without re-injecting PANEL_FILES.
+  h.run('panelInjectedTabIds.clear()');
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.tick(0);
+
+  assert.deepEqual(openMessages, [20], 'borrowed host tries openTabSwitcherFromCommand first');
+  assert.deepEqual(panelFileInjections, [], 'live borrowed host must not re-inject PANEL_FILES');
+  assert.equal(h.run('panelInjectedTabIds.has(20)'), true, 'borrowed host is recorded in panelInjectedTabIds on success');
+
+  // 2. When listener is absent on borrowed host, it falls back to executeScript.
+  hostHasLivePanelListener = false;
+  h.tabs.get(10).active = true;
+  h.tabs.get(20).active = false;
+  h.run('panelInjectedTabIds.clear(); sessionCoordinator.clearHostForWindow(1);');
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.tick(0);
+
+  assert.deepEqual(openMessages, [20, 20], 'borrowed host still attempts openTabSwitcherFromCommand first');
+  assert.deepEqual(panelFileInjections, [20], 'borrowed host falls back to executeScript when listener is absent');
+  assert.equal(h.run('panelInjectedTabIds.has(20)'), true, 'fallback injection records borrowed host in panelInjectedTabIds');
 });

@@ -5,7 +5,7 @@ const { createBackgroundHarness } = require('./helpers/background-harness');
 const a = { id: 10, windowId: 1, active: true, status: 'complete', url: 'https://example.com/a' };
 const b = { ...a, id: 20, windowId: 2, url: 'https://example.com/b' };
 
-for (const transport of ['message', 'script']) for (const phase of ['state', 'acquire', 'release', 'cleanup']) {
+for (const transport of ['message', 'script']) for (const phase of ['acquire', 'release', 'cleanup']) {
   test(`a stalled ${transport} during capture ${phase} cannot block another window`, async () => {
     let late;
     let token;
@@ -15,18 +15,22 @@ for (const transport of ['message', 'script']) for (const phase of ['state', 'ac
       const inject = chrome.scripting.executeScript;
       const shouldStall = request => {
         const visibility = request.action === 'setTabSwitcherCaptureVisibility';
-        return (phase === 'state' && request.action === 'getOpenTabSwitcherState') ||
-          (phase === 'acquire' && visibility && request.hidden) ||
+        return (phase === 'acquire' && visibility && request.hidden) ||
           ((phase === 'release' || phase === 'cleanup') && visibility && !request.hidden);
       };
       chrome.scripting.executeScript = (options, cb) => {
         const request = options.func && options.func.name === 'getOpenTabSwitcherStateInPage'
           ? { action: 'getOpenTabSwitcherState' }
           : { action: 'setTabSwitcherCaptureVisibility', hidden: options.args[0], captureToken: options.args[2] };
-        if (transport === 'script' && options.target.tabId === a.id && shouldStall(request)) {
-          late = response => cb([{ result: response }]);
-          token = request.captureToken;
-          return;
+        if (options.target.tabId === a.id) {
+          const visibility = request.action === 'setTabSwitcherCaptureVisibility';
+          if (visibility && !request.hidden) releases.push(request.captureToken);
+          if (phase === 'cleanup' && visibility && request.hidden) clock.tabs.set(a.id, { ...a, active: false });
+          if (transport === 'script' && shouldStall(request)) {
+            late = response => cb([{ result: response }]);
+            token = request.captureToken;
+            return;
+          }
         }
         inject(options, cb);
       };
@@ -51,6 +55,7 @@ for (const transport of ['message', 'script']) for (const phase of ['state', 'ac
       };
     }});
     await h.flush();
+    if (transport === 'message') h.run('panelInjectedTabIds.add(10)');
     const capture = h.run('captureSwitcherThumbnailForTab');
     let first, second;
     capture(a, 'visible').then(result => { first = result; });

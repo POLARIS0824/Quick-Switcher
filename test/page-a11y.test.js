@@ -51,6 +51,16 @@ function createMockElement(initial = {}) {
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
     },
+    removeAttribute(name) {
+      delete attrs[name];
+      delete this[name];
+    },
+    querySelector(selector) {
+      if (initial.childrenBySelector && Object.prototype.hasOwnProperty.call(initial.childrenBySelector, selector)) {
+        return initial.childrenBySelector[selector];
+      }
+      return null;
+    },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     }
@@ -125,6 +135,83 @@ test('page-a11y syncToggleGroup keeps .active class and aria-pressed in sync', (
   assert.equal(btnZh.getAttribute('aria-pressed'), 'false');
   assert.equal(btnEn.classList.contains('active'), true);
   assert.equal(btnEn.getAttribute('aria-pressed'), 'true');
+});
+
+test('page-a11y applyElementLang sets BCP 47 lang on arbitrary elements', () => {
+  const panelEl = createMockElement();
+  assert.equal(PAGE_A11Y.applyElementLang(panelEl, 'zh', { navigatorLanguage: 'en-US' }), 'zh-CN');
+  assert.equal(panelEl.getAttribute('lang'), 'zh-CN');
+
+  assert.equal(PAGE_A11Y.applyElementLang(panelEl, 'en', { navigatorLanguage: 'zh-CN' }), 'en');
+  assert.equal(panelEl.getAttribute('lang'), 'en');
+
+  assert.equal(PAGE_A11Y.applyElementLang(panelEl, 'zh-CN', { navigatorLanguage: 'en-US' }), 'zh-CN');
+  assert.equal(panelEl.getAttribute('lang'), 'zh-CN');
+
+  assert.equal(PAGE_A11Y.applyElementLang(panelEl, 'auto', { navigatorLanguage: 'en-GB' }), 'en');
+  assert.equal(panelEl.getAttribute('lang'), 'en');
+
+  const plainTarget = { lang: '' };
+  assert.equal(PAGE_A11Y.applyElementLang(plainTarget, 'zh'), 'zh-CN');
+  assert.equal(plainTarget.lang, 'zh-CN');
+});
+
+test('page-a11y syncLanguageSwitchGroup syncs aria-pressed, .active, per-button lang, and group aria-label', () => {
+  const groupEl = createMockElement();
+  const btnZh = createMockElement();
+  const btnEn = createMockElement();
+
+  const zhResult = PAGE_A11Y.syncLanguageSwitchGroup({
+    groupEl,
+    buttonsByLang: { zh: btnZh, en: btnEn },
+    activeLang: 'zh',
+    groupLabel: '语言切换'
+  });
+  assert.equal(zhResult.activeLocale, 'zh');
+  assert.equal(zhResult.lang, 'zh-CN');
+  assert.equal(groupEl.getAttribute('aria-label'), '语言切换');
+  assert.equal(btnZh.getAttribute('lang'), 'zh-CN');
+  assert.equal(btnEn.getAttribute('lang'), 'en');
+  assert.equal(btnZh.classList.contains('active'), true);
+  assert.equal(btnZh.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnEn.classList.contains('active'), false);
+  assert.equal(btnEn.getAttribute('aria-pressed'), 'false');
+
+  const enResult = PAGE_A11Y.syncLanguageSwitchGroup({
+    groupEl,
+    buttonsByLang: { zh: btnZh, en: btnEn },
+    activeLang: 'en'
+  });
+  assert.equal(enResult.activeLocale, 'en');
+  assert.equal(enResult.lang, 'en');
+  assert.equal(groupEl.getAttribute('aria-label'), 'Language Selector');
+  assert.equal(btnZh.getAttribute('lang'), 'zh-CN');
+  assert.equal(btnEn.getAttribute('lang'), 'en');
+  assert.equal(btnZh.classList.contains('active'), false);
+  assert.equal(btnZh.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnEn.classList.contains('active'), true);
+  assert.equal(btnEn.getAttribute('aria-pressed'), 'true');
+});
+
+test('page-a11y syncColorSwatchLabels updates swatch text and title, strips aria-label from label, and labels radios', () => {
+  const labelTextDefault = createMockElement({ textContent: '默认蓝' });
+  const swatchDefault = createMockElement({
+    dataset: { value: 'default' },
+    attrs: { 'aria-label': 'Stale label' },
+    childrenBySelector: { '.swatch-label-text': labelTextDefault }
+  });
+  const radioDefault = createMockElement({ value: 'default' });
+
+  PAGE_A11Y.syncColorSwatchLabels({
+    swatches: [swatchDefault],
+    radios: [radioDefault],
+    labels: { default: 'Default blue' }
+  });
+
+  assert.equal(swatchDefault.title, 'Default blue');
+  assert.equal(labelTextDefault.textContent, 'Default blue');
+  assert.equal(swatchDefault.getAttribute('aria-label'), null, '<label class="color-swatch"> must not carry aria-label');
+  assert.equal(radioDefault.getAttribute('aria-label'), 'Default blue');
 });
 
 test('page-a11y createStatusAnnouncer handles polite/assertive roles, timer cancellation, and repeated messages', () => {
@@ -206,9 +293,16 @@ test('popup.js wires native radio change listeners with rollback and assertive e
   const themeRadios = ['auto', 'light', 'dark'].map((v) => createMockElement({ value: v }));
   const accentRadios = ['default', 'violet', 'teal', 'orange', 'pink'].map((v) => createMockElement({ value: v }));
   const modeRadios = ['popup', 'borrow'].map((v) => createMockElement({ value: v }));
-  const accentSwatches = ['default', 'violet', 'teal', 'orange', 'pink'].map((v) =>
-    createMockElement({ dataset: { value: v } })
-  );
+  const accentSwatchTexts = new Map();
+  const accentSwatches = ['default', 'violet', 'teal', 'orange', 'pink'].map((v) => {
+    const labelText = createMockElement();
+    accentSwatchTexts.set(v, labelText);
+    return createMockElement({
+      dataset: { value: v },
+      attrs: { 'aria-label': 'stale' },
+      childrenBySelector: { '.swatch-label-text': labelText }
+    });
+  });
 
   let failNextSet = false;
   const setCalls = [];
@@ -264,6 +358,15 @@ test('popup.js wires native radio change listeners with rollback and assertive e
   assert.equal(tabCountRadios[0].checked, true);
   assert.equal(themeRadios[0].checked, true);
   assert.equal(accentRadios[0].checked, true);
+
+  // Color swatch labels update .swatch-label-text and title, strip aria-label from <label>, and label radios.
+  assert.equal(accentSwatches[0].title, 'Default blue');
+  assert.equal(accentSwatchTexts.get('default').textContent, 'Default blue');
+  accentSwatches.forEach((swatch) => {
+    assert.equal(swatch.getAttribute('aria-label'), null, 'popup.js must not leave aria-label on <label class="color-swatch">');
+  });
+  assert.equal(accentRadios[0].getAttribute('aria-label'), 'Default blue');
+  assert.equal(accentRadios[1].getAttribute('aria-label'), 'Violet');
 
   // Successful radio change persists and announces politely.
   tabCountRadios[0].checked = false;
@@ -331,12 +434,18 @@ test('onboarding.js syncs aria-pressed and announces fallbackCopy via polite liv
   }
 
   assert.equal(doc.documentElement.lang, 'en');
+  assert.equal(getEl('lang-switch').getAttribute('aria-label'), 'Language Selector');
+  assert.equal(getEl('lang-btn-zh').getAttribute('lang'), 'zh-CN');
+  assert.equal(getEl('lang-btn-en').getAttribute('lang'), 'en');
   assert.equal(getEl('lang-btn-en').getAttribute('aria-pressed'), 'true');
   assert.equal(getEl('lang-btn-zh').getAttribute('aria-pressed'), 'false');
 
   // Switch to Chinese.
   getEl('lang-btn-zh').listeners.get('click')();
   assert.equal(doc.documentElement.lang, 'zh-CN');
+  assert.equal(getEl('lang-switch').getAttribute('aria-label'), '语言切换');
+  assert.equal(getEl('lang-btn-zh').getAttribute('lang'), 'zh-CN');
+  assert.equal(getEl('lang-btn-en').getAttribute('lang'), 'en');
   assert.equal(getEl('lang-btn-zh').getAttribute('aria-pressed'), 'true');
   assert.equal(getEl('lang-btn-en').getAttribute('aria-pressed'), 'false');
 
@@ -404,6 +513,24 @@ test('HTML pages enforce landmarks, heading hierarchy, native radios, target siz
   assert.match(popupHtml, /\.color-swatch\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;/s);
   assert.doesNotMatch(popupHtml, /\.color-swatch\s*\{[^}]*outline:\s*none;/s);
   assert.match(popupHtml, /\.color-swatches\s*\{[^}]*gap:\s*6px;/s);
+  assert.doesNotMatch(popupHtml, /<label\s+class="switch"/i, 'popup switches must not wrap checkboxes in a duplicate <label class="switch">');
+  assert.equal((popupHtml.match(/<span\s+class="switch">/g) || []).length, 2, 'popup must wrap both toggle switches in <span class="switch">');
+  assert.equal((popupHtml.match(/<label\b[^>]*\bfor="enabled"/g) || []).length, 1, '#enabled must have exactly one associated <label>');
+  assert.equal((popupHtml.match(/<label\b[^>]*\bfor="showCloseButton"/g) || []).length, 1, '#showCloseButton must have exactly one associated <label>');
+  assert.match(popupHtml, /<input[^>]*id="showCloseButton"[^>]*aria-describedby="show-close-button-desc"/, '#showCloseButton must reference helper text via aria-describedby');
+  assert.match(
+    popupHtml,
+    /\.switch input\s*\{[^}]*inset:\s*0;[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*margin:\s*0;[^}]*z-index:\s*1;[^}]*cursor:\s*pointer;/s,
+    '.switch input must cover the full toggle track so mouse/touch clicks still toggle the checkbox'
+  );
+  assert.doesNotMatch(popupHtml, /<label[^>]*class="color-swatch"[^>]*aria-label=/i, '<label class="color-swatch"> must not carry prohibited aria-label');
+  assert.match(popupHtml, /\bbody\s*\{[^}]*width:\s*328px;[^}]*max-width:\s*100%;/s, 'popup body must keep 328px width and cap at max-width: 100% for 320px reflow');
+  assert.match(popupHtml, /\bheader\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup header must wrap on narrow viewports');
+  assert.match(popupHtml, /\bheader\s*\{[^}]*gap:\s*6px;/s, 'popup header must define gap: 6px when wrapping');
+  assert.match(popupHtml, /\.setting-row\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup .setting-row must wrap on narrow viewports');
+  assert.match(popupHtml, /\.log-row\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup .log-row must wrap on narrow viewports');
+  assert.match(popupHtml, /\bfooter\s*\{[^}]*flex-wrap:\s*wrap;/s, 'popup footer must wrap on narrow viewports');
+  assert.match(popupHtml, /\.switch-text-col\s*\{[^}]*min-width:\s*0;/s, 'popup .switch-text-col must set min-width: 0 so labels wrap cleanly');
 
   // Onboarding assertions
   assert.equal((onboardingHtml.match(/<main\b/g) || []).length, 1, 'onboarding must have exactly one <main> landmark');
@@ -411,8 +538,9 @@ test('HTML pages enforce landmarks, heading hierarchy, native radios, target siz
   assert.equal((onboardingHtml.match(/<h3 class="feature-title"/g) || []).length, 3);
   assert.match(onboardingHtml, /<h2[^>]*id="custom-title"/);
   assert.match(onboardingHtml, /id="shortcuts-copy-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-  assert.match(onboardingHtml, /id="lang-btn-zh"[^>]*aria-pressed=/);
-  assert.match(onboardingHtml, /id="lang-btn-en"[^>]*aria-pressed=/);
+  assert.match(onboardingHtml, /<div[^>]*class="lang-switch"[^>]*id="lang-switch"[^>]*role="group"[^>]*aria-label=/);
+  assert.match(onboardingHtml, /id="lang-btn-zh"[^>]*lang="zh-CN"[^>]*aria-pressed=/);
+  assert.match(onboardingHtml, /id="lang-btn-en"[^>]*lang="en"[^>]*aria-pressed=/);
   assert.match(onboardingHtml, /<link rel="stylesheet" href="theme-tokens\.css">/);
   assert.match(onboardingHtml, /<link rel="stylesheet" href="focus\.css">/);
 
@@ -423,4 +551,68 @@ test('HTML pages enforce landmarks, heading hierarchy, native radios, target siz
   assert.equal(scripts[0], 'switcher-early.js', 'switcher-early.js must remain the very first script in switcher-host.html');
   assert.equal(scripts[1], '../shared/settings.js');
   assert.equal(scripts[2], '../shared/page-a11y.js');
+});
+
+test('onboarding.css supports 320px reflow without horizontal overflow', () => {
+  const onboardingCss = fs.readFileSync(path.join(ROOT, 'pages/onboarding.css'), 'utf8');
+
+  // Clamped grid track minimums
+  assert.match(
+    onboardingCss,
+    /\.shortcuts-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(320px,\s*100%\),\s*1fr\)\);/s,
+    '.shortcuts-grid must clamp track minimum with min(320px, 100%)'
+  );
+  assert.match(
+    onboardingCss,
+    /\.features-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(210px,\s*100%\),\s*1fr\)\);/s,
+    '.features-grid must clamp track minimum with min(210px, 100%)'
+  );
+
+  // Responsive flex wrapping and min-width: 0 for text containers
+  assert.match(onboardingCss, /\.shortcut-item\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.keys\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-box\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.footer-links\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.footer-links\s*\{[^}]*justify-content:\s*center;/s);
+  assert.match(onboardingCss, /\.shortcut-desc\s*\{[^}]*min-width:\s*0;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-info\s*\{[^}]*min-width:\s*0;/s);
+
+  // Individual kbd chips keep white-space: nowrap so key caps do not split mid-label
+  assert.match(onboardingCss, /\bkbd\s*\{[^}]*white-space:\s*nowrap;/s);
+
+  // Narrow-viewport media query reduces horizontal padding at <=480px
+  const mediaMatch = onboardingCss.match(/@media\s*\(max-width:\s*480px\)\s*\{([\s\S]*)\}\s*$/);
+  assert.ok(mediaMatch, 'onboarding.css must include a @media (max-width: 480px) block');
+  const mediaBody = mediaMatch[1];
+  assert.match(mediaBody, /\bbody\s*\{[^}]*padding:\s*40px\s+12px\s+80px;/s);
+  assert.match(mediaBody, /\.card\s*\{[^}]*padding:\s*16px;/s);
+  assert.match(mediaBody, /\.shortcut-item\s*\{[^}]*padding:/s);
+  assert.match(mediaBody, /\.custom-shortcut-box\s*\{[^}]*padding:/s);
+});
+
+test('onboarding.css uses rem font-size units without fixed px font sizes and avoids fixed kbd height clipping', () => {
+  const onboardingCss = fs.readFileSync(path.join(ROOT, 'pages/onboarding.css'), 'utf8');
+
+  // No fixed px font-size declarations anywhere in onboarding.css
+  const pxFontSizes = onboardingCss.match(/font-size\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontSizes, [], `onboarding.css must not use fixed px font-size declarations: ${pxFontSizes.join(', ')}`);
+
+  // All font-size declarations use rem units
+  const allFontSizes = onboardingCss.match(/font-size\s*:\s*([^;]+);/gi) || [];
+  assert.ok(allFontSizes.length > 0, 'onboarding.css must define rem font-size declarations');
+  for (const decl of allFontSizes) {
+    assert.match(decl, /font-size\s*:\s*[\d.]+rem;/i, `Expected rem unit in "${decl}"`);
+  }
+
+  // kbd uses min-height in rem with vertical padding instead of fixed height: 26px
+  const kbdMatch = onboardingCss.match(/\bkbd\s*\{([^}]*)\}/s);
+  assert.ok(kbdMatch, 'onboarding.css must define a kbd rule');
+  const kbdBody = kbdMatch[1];
+  assert.doesNotMatch(kbdBody, /(?:^|[;\s])height\s*:\s*26px;/, 'kbd must not use fixed height: 26px');
+  assert.match(kbdBody, /min-height:\s*1\.625rem;/, 'kbd must use min-height: 1.625rem');
+  assert.match(kbdBody, /padding:\s*0\.125rem\s+0\.375rem;/, 'kbd must include vertical padding');
+
+  // Wrapping containers remain intact for 200% text resize
+  assert.match(onboardingCss, /\.shortcut-item\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(onboardingCss, /\.custom-shortcut-box\s*\{[^}]*flex-wrap:\s*wrap;/s);
 });
