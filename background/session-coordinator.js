@@ -18,6 +18,7 @@
 
     const openingByWindowKey = new Map();
     const hostTabIdByWindowId = new Map();
+    const recentlySettledWindowIds = new Set();
     const armedTabIdsByWindowId = new Map();
     const deferredCloseOperationsByTabId = new Map();
     const activeDeferredCloseTabIds = new Set();
@@ -131,10 +132,24 @@
       }
       if (typeof originWindowId === 'number') {
         hostTabIdByWindowId.set(originWindowId, hostTabId);
+        recentlySettledWindowIds.delete(originWindowId);
       }
       if (hostTab && typeof hostTab.windowId === 'number') {
         hostTabIdByWindowId.set(hostTab.windowId, hostTabId);
+        recentlySettledWindowIds.delete(hostTab.windowId);
       }
+    }
+
+    function recordWindowSettled(windowIds) {
+      (Array.isArray(windowIds) ? windowIds : [windowIds]).forEach((winId) => {
+        if (typeof winId === 'number') {
+          recentlySettledWindowIds.add(winId);
+        }
+      });
+    }
+
+    function hasRecentlySettledWindow(windowId) {
+      return typeof windowId === 'number' && recentlySettledWindowIds.has(windowId);
     }
 
     function clearHostForTabId(tabId) {
@@ -421,6 +436,7 @@
 
     function onWindowRemoved(windowId) {
       hostTabIdByWindowId.delete(windowId);
+      recentlySettledWindowIds.delete(windowId);
       armedTabIdsByWindowId.delete(windowId);
       const opening = openingByWindowKey.get(`window:${windowId}`);
       if (opening) {
@@ -431,6 +447,7 @@
     return Object.freeze({
       openingByWindowKey,
       hostTabIdByWindowId,
+      recentlySettledWindowIds,
       armedTabIdsByWindowId,
       activeDeferredCloseTabIds,
       borrowedOriginByHostTabId,
@@ -441,6 +458,8 @@
       createOpeningFinisher,
       isOpeningForCapture,
       recordOpenHost,
+      recordWindowSettled,
+      hasRecentlySettledWindow,
       clearHostForTabId,
       clearHostForWindow,
       recordArmedTabs,

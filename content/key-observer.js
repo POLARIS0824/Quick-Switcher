@@ -247,27 +247,35 @@
       return;
     }
     const rawKeys = Array.isArray(request.keys) ? request.keys : [request.key];
-    armedModifierMask = 0;
-    armedModifierSlots = [];
+    const bufferedOnly = request.bufferedOnly === true;
+    let nextMask = 0;
+    const nextSlots = [];
     for (let i = 0; i < rawKeys.length; i += 1) {
       const rawKey = rawKeys[i];
       let slot = resolveModifierSlotFromKey(rawKey);
       if (slot === -1) {
         slot = resolveModifierSlotFromCode(rawKey);
       }
-      if (slot !== -1 && !(armedModifierMask & (1 << slot))) {
-        armedModifierMask |= (1 << slot);
-        armedModifierSlots.push(slot);
+      if (slot !== -1 && !(nextMask & (1 << slot))) {
+        nextMask |= (1 << slot);
+        nextSlots.push(slot);
       }
     }
+    if (bufferedOnly) {
+      armedModifierMask = 0;
+      armedModifierSlots = [];
+    } else {
+      armedModifierMask = nextMask;
+      armedModifierSlots = nextSlots;
+    }
     const bufferedKey = getBufferedReleasedShortcutKey(
-      armedModifierSlots,
+      nextSlots,
       request.commandStartedAt
     );
     if (bufferedKey) {
       relayTabSwitcherShortcutRelease(bufferedKey);
     }
-    return { ok: armedModifierSlots.length > 0 || Boolean(bufferedKey) };
+    return { ok: nextSlots.length > 0 || Boolean(bufferedKey) };
   }
 
   const runtimeMessageListener = (request, _sender, sendResponse) => {
