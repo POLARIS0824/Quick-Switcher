@@ -116,13 +116,31 @@
       };
     }
 
-    function isOpeningForCapture(tab) {
+    function hasActiveOpeningForTab(tab) {
       const key = getOpeningWindowKey(tab);
       if (!key) {
         return false;
       }
       const opening = openingByWindowKey.get(key);
       return Boolean(opening && opening.expiresAt > Date.now());
+    }
+
+    function hasActiveOpening() {
+      const now = Date.now();
+      for (const opening of openingByWindowKey.values()) {
+        if (opening && opening.expiresAt > now) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function hasOpenHostOrActiveOpening() {
+      return hostTabIdByWindowId.size > 0 || hasActiveOpening();
+    }
+
+    function isOpeningForCapture(tab) {
+      return hasActiveOpeningForTab(tab);
     }
 
     function recordOpenHost(originWindowId, hostTab) {
@@ -173,6 +191,10 @@
         return [windowId, ...clearHostForTabId(hostTabId)];
       }
       return [windowId];
+    }
+
+    function clearAllHosts() {
+      hostTabIdByWindowId.clear();
     }
 
     function recordArmedTabs(windowIds, tabs) {
@@ -456,12 +478,16 @@
       finishOpening,
       findActiveOpeningForWindowOrPopup,
       createOpeningFinisher,
+      hasActiveOpening,
+      hasActiveOpeningForTab,
+      hasOpenHostOrActiveOpening,
       isOpeningForCapture,
       recordOpenHost,
       recordWindowSettled,
       hasRecentlySettledWindow,
       clearHostForTabId,
       clearHostForWindow,
+      clearAllHosts,
       recordArmedTabs,
       consumeArmedTabIdsForWindows,
       hydrateDeferredCloseIndex,
