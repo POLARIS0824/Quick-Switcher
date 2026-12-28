@@ -22,10 +22,10 @@ function trustedEvent(overrides) {
   }, overrides);
 }
 
-function createFocusAwareEnv(sendMessageMock) {
+function createFocusAwareEnv(sendMessageMock, clock) {
   const focusCalls = [];
   const shadowRoots = [];
-  const page = setupPanelTestEnvironment(sendMessageMock);
+  const page = setupPanelTestEnvironment(sendMessageMock, clock);
   let activeShadowEl = null;
 
   const origCreate = page.mockDoc.createElement.bind(page.mockDoc);
@@ -73,7 +73,7 @@ function createFocusAwareEnv(sendMessageMock) {
   };
 }
 
-test('panel uses region/list/listitem semantics and decouples select & close into sibling native buttons', () => {
+test('panel uses dialog/list/listitem semantics, pre-mounts polite status region, and decouples select & close into sibling native buttons', () => {
   const { page, shadowRoots } = createFocusAwareEnv();
   const res = page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
     tabs: [
@@ -91,9 +91,17 @@ test('panel uses region/list/listitem semantics and decouples select & close int
   const shadow = host.shadowRoot;
   const panel = shadow.querySelector(`#${PANEL_ID}`);
   assert.ok(panel);
-  assert.equal(panel.getAttribute('role'), 'region');
-  assert.ok(panel.getAttribute('aria-label'), 'Panel region must have aria-label');
+  assert.equal(panel.getAttribute('role'), 'dialog');
+  assert.equal(panel.getAttribute('aria-modal'), 'true');
+  assert.ok(panel.getAttribute('aria-label'), 'Panel dialog must have aria-label');
   assert.equal(panel.tabIndex, -1, 'Panel container must be programmatically focusable as fallback');
+
+  const statusEl = panel.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  assert.ok(statusEl, 'Panel dialog must pre-mount a visually hidden status live region');
+  assert.equal(statusEl.getAttribute('role'), 'status');
+  assert.equal(statusEl.getAttribute('aria-live'), 'polite');
+  assert.equal(statusEl.getAttribute('aria-atomic'), 'true');
+  assert.equal(statusEl.textContent, '', 'Pre-mounted status region must start empty');
 
   const list = shadow.querySelector('.x-tab-switcher-list');
   assert.ok(list);
@@ -757,3 +765,257 @@ test('panel Shadow DOM anchors :host font-size to medium and uses em typography 
     /@media \(max-width: 860px\)\s*\{[\s\S]*\.x-tab-switcher-name\s*\{[^}]*font-size:\s*0\.65625em;/s
   );
 });
+
+test('panel CSS defines visually hidden .x-tab-switcher-sr-only rule for live status region', () => {
+  const { page } = createFocusAwareEnv();
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Docs', url: 'https://docs.example.com' }],
+    selectedIndex: 0
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const styleEl = host.shadowRoot.children.find((c) => c.tagName === 'STYLE');
+  const css = styleEl.textContent;
+  const srOnlyMatch = css.match(new RegExp(`#${PANEL_ID} \\.x-tab-switcher-sr-only\\s*\\{([^}]*)\\}`));
+  assert.ok(srOnlyMatch, 'Panel CSS must define .x-tab-switcher-sr-only');
+  const block = srOnlyMatch[1];
+  assert.match(block, /position:\s*absolute;/);
+  assert.match(block, /width:\s*1px;/);
+  assert.match(block, /height:\s*1px;/);
+  assert.match(block, /overflow:\s*hidden;/);
+  assert.match(block, /clip:\s*rect\(0,\s*0,\s*0,\s*0\);/);
+  assert.match(block, /white-space:\s*nowrap;/);
+  assert.match(block, /border:\s*0;/);
+});
+
+test('closing tabs via Delete, Backspace, and close button announces localized EN and ZH status with singular/plural and untitled fallback', () => {
+  // 1. English: plural -> singular -> 0 tabs, with $& title and untitled fallback
+  const { page: enPage } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+  enPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Docs $& Guide', url: 'https://docs.example.com' },
+      { id: 2, title: '', url: 'https://untitled.example.com' },
+      { id: 3, title: 'Repo', url: 'https://github.com/example/repo' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+
+  const enHost = enPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const enStatus = enHost.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  assert.equal(enStatus.textContent, '');
+
+  // Delete closes index 0 ('Docs $& Guide') -> 2 tabs remaining (plural)
+  enPage.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(enStatus.textContent, 'Closed tab: Docs $& Guide. 2 tabs remaining.');
+
+  // Backspace closes new index 0 ('') -> untitled fallback, 1 tab remaining (singular)
+  enPage.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Backspace' }));
+  assert.equal(enStatus.textContent, 'Closed tab: Untitled. 1 tab remaining.');
+
+  // Close button click closes remaining tab ('Repo') -> 0 tabs remaining (plural)
+  const enRemainingCloseBtn = enHost.shadowRoot
+    .querySelectorAll('.x-tab-switcher-card:not([data-removing="true"])')[0]
+    .querySelector('.x-tab-switcher-close-btn');
+  enRemainingCloseBtn.dispatchEvent(trustedEvent({ type: 'click' }));
+  assert.equal(enStatus.textContent, 'Closed tab: Repo. 0 tabs remaining.');
+
+  // 2. Chinese: Delete, Backspace, close button, and whitespace-only untitled fallback
+  const { page: zhPage } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+  zhPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 10, title: '文档中心', url: 'https://docs.example.com' },
+      { id: 20, title: '   ', url: 'https://empty.example.com' },
+      { id: 30, title: '代码仓库', url: 'https://github.com/example/repo' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'zh',
+    showCloseButton: true
+  });
+
+  const zhHost = zhPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const zhStatus = zhHost.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  assert.equal(zhStatus.textContent, '');
+
+  zhPage.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(zhStatus.textContent, '已关闭标签页：文档中心。剩余 2 个标签页。');
+
+  zhPage.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Backspace' }));
+  assert.equal(zhStatus.textContent, '已关闭标签页：无标题。剩余 1 个标签页。');
+
+  const zhRemainingCloseBtn = zhHost.shadowRoot
+    .querySelectorAll('.x-tab-switcher-card:not([data-removing="true"])')[0]
+    .querySelector('.x-tab-switcher-close-btn');
+  zhRemainingCloseBtn.dispatchEvent(trustedEvent({ type: 'click' }));
+  assert.equal(zhStatus.textContent, '已关闭标签页：代码仓库。剩余 0 个标签页。');
+
+  // 3. Failed closeTab must not announce a tab closure
+  const { page: failPage } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: false, reason: 'failed' });
+  });
+  failPage.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 99, title: 'Keep Me', url: 'https://keep.example.com' }],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+  const failHost = failPage.rootEl.children.find((c) => c.id === HOST_ID);
+  const failStatus = failHost.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  failPage.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(failStatus.textContent, '');
+});
+
+test('rapid closes cancel pending status clear timers and animation frames, and destroy cleans up all pending timers/frames', () => {
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  const clearedTimers = [];
+  const fakeClock = {
+    Date,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      activeTimers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      clearedTimers.push(id);
+      activeTimers.delete(id);
+    }
+  };
+
+  const { page } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  }, fakeClock);
+
+  let nextFrameId = 1;
+  const activeFrames = new Map();
+  const canceledFrames = [];
+  page.mockWindow.requestAnimationFrame = (cb) => {
+    const id = nextFrameId++;
+    activeFrames.set(id, cb);
+    return id;
+  };
+  page.mockWindow.cancelAnimationFrame = (id) => {
+    canceledFrames.push(id);
+    activeFrames.delete(id);
+  };
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Alpha', url: 'https://alpha.example.com' },
+      { id: 2, title: 'Beta', url: 'https://beta.example.com' },
+      { id: 3, title: 'Gamma', url: 'https://gamma.example.com' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const statusEl = host.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+
+  // First Delete sets status text and schedules a 1600ms clear timer
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(statusEl.textContent, 'Closed tab: Alpha. 2 tabs remaining.');
+  const firstClearTimers = Array.from(activeTimers.entries()).filter(([, t]) => t.ms === 1600);
+  assert.equal(firstClearTimers.length, 1);
+  const firstClearTimerId = firstClearTimers[0][0];
+
+  // Rapid second Delete cancels the first 1600ms clear timer and schedules a fresh one
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(statusEl.textContent, 'Closed tab: Beta. 1 tab remaining.');
+  assert.ok(clearedTimers.includes(firstClearTimerId), 'Previous clear timer must be cancelled on rapid close');
+  const secondClearTimers = Array.from(activeTimers.entries()).filter(([, t]) => t.ms === 1600);
+  assert.equal(secondClearTimers.length, 1);
+  const secondClearTimerId = secondClearTimers[0][0];
+
+  // Simulate repeat-message frame scheduling (identical text already in statusEl) followed by destroy
+  const repeatEnv = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  }, fakeClock);
+  repeatEnv.page.mockWindow.requestAnimationFrame = page.mockWindow.requestAnimationFrame;
+  repeatEnv.page.mockWindow.cancelAnimationFrame = page.mockWindow.cancelAnimationFrame;
+
+  repeatEnv.page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 10, title: 'Same', url: 'https://same.example.com/1' },
+      { id: 20, title: 'Other', url: 'https://other.example.com/2' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+  const repeatHost = repeatEnv.page.rootEl.children.find((c) => c.id === HOST_ID);
+  const repeatStatus = repeatHost.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  // Pre-seed matching text so closing tab 10 triggers the repeat-message RAF path
+  repeatStatus.textContent = 'Closed tab: Same. 1 tab remaining.';
+  const framesBeforeRepeat = activeFrames.size;
+  repeatEnv.page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(repeatStatus.textContent, '', 'Repeat message clears live region before next animation frame');
+  assert.equal(activeFrames.size, framesBeforeRepeat + 1, 'Repeat message schedules an animation frame');
+  const scheduledFrameId = Array.from(activeFrames.keys())[activeFrames.size - 1];
+
+  // Escape + cleanup (destroy) cancels pending status clear timer and pending animation frame
+  host._quickswitchTabSwitcherCleanup();
+  assert.ok(clearedTimers.includes(secondClearTimerId), 'destroy() must cancel pending status clear timer');
+  assert.equal(statusEl.textContent, '', 'destroy() must clear status live region text');
+
+  repeatHost._quickswitchTabSwitcherCleanup();
+  assert.ok(canceledFrames.includes(scheduledFrameId), 'destroy() must cancel pending status animation frame');
+  assert.equal(repeatStatus.textContent, '');
+});
+
+test('panel delegates status announcements and cleanup to QuickSwitchPageA11y.createStatusAnnouncer when available', () => {
+  const { page } = createFocusAwareEnv((_msg, cb) => {
+    if (cb) cb({ ok: true });
+  });
+
+  const announcerEvents = [];
+  let createdWithEl = null;
+  page.sandbox.QuickSwitchPageA11y = {
+    createStatusAnnouncer(opts) {
+      createdWithEl = opts && opts.politeEl;
+      return {
+        announce(msg) {
+          announcerEvents.push({ type: 'announce', msg });
+          if (createdWithEl) createdWithEl.textContent = msg;
+        },
+        clear() {
+          announcerEvents.push({ type: 'clear' });
+          if (createdWithEl) createdWithEl.textContent = '';
+        }
+      };
+    }
+  };
+  page.sandbox.window.QuickSwitchPageA11y = page.sandbox.QuickSwitchPageA11y;
+
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Docs', url: 'https://docs.example.com' },
+      { id: 2, title: 'Repo', url: 'https://github.com/example/repo' }
+    ],
+    selectedIndex: 0,
+    uiLanguage: 'en',
+    showCloseButton: true
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const statusEl = host.shadowRoot.querySelector('.x-tab-switcher-sr-only[role="status"]');
+  assert.equal(createdWithEl, statusEl, 'createStatusAnnouncer must receive the pre-mounted status element');
+
+  page.mockWindow.dispatchWindowEvent(trustedEvent({ type: 'keydown', key: 'Delete' }));
+  assert.equal(announcerEvents.length, 1);
+  assert.equal(announcerEvents[0].type, 'announce');
+  assert.equal(announcerEvents[0].msg, 'Closed tab: Docs. 1 tab remaining.');
+  assert.equal(statusEl.textContent, 'Closed tab: Docs. 1 tab remaining.');
+
+  host._quickswitchTabSwitcherCleanup();
+  assert.equal(announcerEvents.length, 2);
+  assert.equal(announcerEvents[1].type, 'clear');
+  assert.equal(statusEl.textContent, '');
+});
+

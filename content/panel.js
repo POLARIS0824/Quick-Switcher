@@ -285,14 +285,18 @@
       tab_switcher_untitled: 'Untitled',
       tab_switcher_favicon_alt: 'Site icon',
       tab_switcher_close_tab: 'Close tab',
-      tab_switcher_close_tab_named: 'Close tab: {title}'
+      tab_switcher_close_tab_named: 'Close tab: {title}',
+      tab_switcher_tab_closed_singular: 'Closed tab: {title}. {count} tab remaining.',
+      tab_switcher_tab_closed_plural: 'Closed tab: {title}. {count} tabs remaining.'
     }),
     zh: Object.freeze({
       tab_switcher_title: '最近使用的标签页',
       tab_switcher_untitled: '无标题',
       tab_switcher_favicon_alt: '站点图标',
       tab_switcher_close_tab: '关闭标签页',
-      tab_switcher_close_tab_named: '关闭标签页：{title}'
+      tab_switcher_close_tab_named: '关闭标签页：{title}',
+      tab_switcher_tab_closed_singular: '已关闭标签页：{title}。剩余 {count} 个标签页。',
+      tab_switcher_tab_closed_plural: '已关闭标签页：{title}。剩余 {count} 个标签页。'
     })
   });
   const INLINE_PLACEHOLDER_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">'
@@ -1574,6 +1578,17 @@
       #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-thumb {
         background: color-mix(in srgb, var(--x-tab-switcher-card-accent, var(--x-tab-switcher-accent)) 18%, rgba(15, 23, 42, 0.92));
       }
+      #${PANEL_ID} .x-tab-switcher-sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
       @media (prefers-reduced-motion: reduce) {
         #${PANEL_ID},
         #${PANEL_ID}[data-closing="true"] {
@@ -1609,11 +1624,90 @@
     let selectedIndex = Number(options.selectedIndex) || 0;
     let panel = null;
     let listEl = null;
+    let statusEl = null;
+    let statusAnnouncer = null;
     let destroyed = false;
     const timers = new Set();
     const requestFrame = typeof win.requestAnimationFrame === 'function'
       ? (callback) => win.requestAnimationFrame(callback)
       : (callback) => win.setTimeout(() => callback(Date.now()), 0);
+    const hasNativeRaf = typeof win.requestAnimationFrame === 'function' && typeof win.cancelAnimationFrame === 'function';
+    const scheduleStatusFrame = hasNativeRaf
+      ? (callback) => win.requestAnimationFrame(callback)
+      : (typeof win.setTimeout === 'function' ? (callback) => win.setTimeout(callback, 0) : null);
+    const cancelStatusFrame = hasNativeRaf
+      ? (id) => win.cancelAnimationFrame(id)
+      : (typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : null);
+
+    function createInlineStatusAnnouncer(politeEl) {
+      const defaultDelayMs = 1600;
+      const setTimer = typeof win.setTimeout === 'function' ? (fn, ms) => win.setTimeout(fn, ms) : null;
+      const clearTimer = typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : null;
+      let clearTimerId = null;
+      let frameId = null;
+
+      function cancelPending() {
+        if (clearTimerId !== null && clearTimer) {
+          clearTimer(clearTimerId);
+          clearTimerId = null;
+        }
+        if (frameId !== null && cancelStatusFrame) {
+          cancelStatusFrame(frameId);
+          frameId = null;
+        }
+      }
+
+      function clear() {
+        cancelPending();
+        if (politeEl) {
+          politeEl.textContent = '';
+          politeEl.setAttribute('role', 'status');
+          politeEl.setAttribute('aria-live', 'polite');
+          politeEl.setAttribute('aria-atomic', 'true');
+        }
+      }
+
+      function announce(message, announceOptions) {
+        const aOpts = announceOptions && typeof announceOptions === 'object' ? announceOptions : {};
+        const clearDelayMs = typeof aOpts.clearDelayMs === 'number' ? aOpts.clearDelayMs : defaultDelayMs;
+        const text = message === null || message === undefined ? '' : String(message);
+
+        cancelPending();
+
+        if (!text) {
+          clear();
+          return;
+        }
+        if (!politeEl) {
+          return;
+        }
+
+        politeEl.setAttribute('role', 'status');
+        politeEl.setAttribute('aria-live', 'polite');
+        politeEl.setAttribute('aria-atomic', 'true');
+
+        if (politeEl.textContent === text && scheduleStatusFrame) {
+          politeEl.textContent = '';
+          frameId = scheduleStatusFrame(() => {
+            frameId = null;
+            if (!destroyed && politeEl) {
+              politeEl.textContent = text;
+            }
+          });
+        } else {
+          politeEl.textContent = text;
+        }
+
+        if (clearDelayMs > 0 && setTimer) {
+          clearTimerId = setTimer(() => {
+            clearTimerId = null;
+            clear();
+          }, clearDelayMs);
+        }
+      }
+
+      return { announce, clear };
+    }
 
     function createImage(className, src, alt, kind, entering, exiting, usePlaceholder) {
       const img = doc.createElement('img');
@@ -2126,11 +2220,21 @@
         });
         return { ok: true, updatedCount };
       },
+      announceStatus(message, announceOptions) {
+        if (destroyed || !statusAnnouncer || typeof statusAnnouncer.announce !== 'function') {
+          return;
+        }
+        statusAnnouncer.announce(message, announceOptions);
+      },
       destroy() {
         if (destroyed) {
           return;
         }
         destroyed = true;
+        if (statusAnnouncer && typeof statusAnnouncer.clear === 'function') {
+          statusAnnouncer.clear();
+        }
+        statusAnnouncer = null;
         timers.forEach((timer) => win.clearTimeout(timer));
         timers.clear();
         if (panel && panel.parentNode) {
@@ -2138,17 +2242,20 @@
         }
         panel = null;
         listEl = null;
+        statusEl = null;
       }
     };
 
+    const pageA11y = typeof globalThis !== 'undefined' && globalThis.QuickSwitchPageA11y
+      ? globalThis.QuickSwitchPageA11y
+      : (win && win.QuickSwitchPageA11y ? win.QuickSwitchPageA11y : null);
+
     panel = doc.createElement('div');
     panel.id = options.panelId;
-    panel.setAttribute('role', 'region');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
     panel.setAttribute('aria-label', options.ariaLabel);
     if (options.lang) {
-      const pageA11y = typeof globalThis !== 'undefined' && globalThis.QuickSwitchPageA11y
-        ? globalThis.QuickSwitchPageA11y
-        : (win && win.QuickSwitchPageA11y ? win.QuickSwitchPageA11y : null);
       if (pageA11y && typeof pageA11y.applyElementLang === 'function') {
         pageA11y.applyElementLang(panel, options.lang);
       } else {
@@ -2163,6 +2270,22 @@
     listEl.className = 'x-tab-switcher-list';
     listEl.setAttribute('role', 'list');
     panel.appendChild(listEl);
+    statusEl = doc.createElement('div');
+    statusEl.className = 'x-tab-switcher-sr-only';
+    statusEl.setAttribute('role', 'status');
+    statusEl.setAttribute('aria-live', 'polite');
+    statusEl.setAttribute('aria-atomic', 'true');
+    statusEl.textContent = '';
+    panel.appendChild(statusEl);
+    statusAnnouncer = pageA11y && typeof pageA11y.createStatusAnnouncer === 'function'
+      ? pageA11y.createStatusAnnouncer({
+        politeEl: statusEl,
+        setTimeout: typeof win.setTimeout === 'function' ? (fn, ms) => win.setTimeout(fn, ms) : undefined,
+        clearTimeout: typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : undefined,
+        requestAnimationFrame: scheduleStatusFrame || undefined,
+        cancelAnimationFrame: cancelStatusFrame || undefined
+      })
+      : createInlineStatusAnnouncer(statusEl);
     (options.root || doc.body).appendChild(panel);
     renderCards();
     return controller;
@@ -2555,6 +2678,23 @@
         }
       }
 
+      function formatClosedTabAnnouncement(closedTab, remainingCount) {
+        const closedTitle = sanitizeText(
+          closedTab && closedTab.title,
+          getMessage('tab_switcher_untitled', 'Untitled')
+        );
+        const templateKey = remainingCount === 1
+          ? 'tab_switcher_tab_closed_singular'
+          : 'tab_switcher_tab_closed_plural';
+        const fallbackTemplate = remainingCount === 1
+          ? 'Closed tab: {title}. {count} tab remaining.'
+          : 'Closed tab: {title}. {count} tabs remaining.';
+        const template = getMessage(templateKey, fallbackTemplate);
+        return template
+          .replace('{title}', () => closedTitle)
+          .replace('{count}', () => String(remainingCount));
+      }
+
       function finalizeClosing() {
         pendingCloseTabIds.delete(target.id);
         const curIdx = tabs.findIndex((t) => t && t.id === target.id);
@@ -2563,6 +2703,7 @@
         }
         tabs.splice(curIdx, 1);
         tabSwitcherView.removeTabAt(curIdx);
+        tabSwitcherView.announceStatus(formatClosedTabAnnouncement(target, tabs.length));
         selectedIndex = nextSelectedIndexAfterRemoval(curIdx, selectedIndex, tabs.length);
         if (!tabs.length) {
           close('empty');
