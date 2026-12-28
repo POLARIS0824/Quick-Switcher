@@ -616,3 +616,64 @@ test('onboarding.css uses rem font-size units without fixed px font sizes and av
   assert.match(onboardingCss, /\.shortcut-item\s*\{[^}]*flex-wrap:\s*wrap;/s);
   assert.match(onboardingCss, /\.custom-shortcut-box\s*\{[^}]*flex-wrap:\s*wrap;/s);
 });
+
+test('theme-tokens.css defines shared rem typography tokens and popup.html supports 200% text-only zoom without fixed px fonts', () => {
+  const themeTokensCss = fs.readFileSync(path.join(ROOT, 'pages/theme-tokens.css'), 'utf8');
+  const popupHtml = fs.readFileSync(path.join(ROOT, 'pages/popup.html'), 'utf8');
+
+  // Shared rem typography tokens exist under :root
+  const rootMatch = themeTokensCss.match(/:root\s*\{([^}]*)\}/s);
+  assert.ok(rootMatch, 'theme-tokens.css must define a :root block');
+  const rootBody = rootMatch[1];
+  const expectedTokens = {
+    '--font-size-xs': '0.6875rem',
+    '--font-size-sm': '0.71875rem',
+    '--font-size-md': '0.75rem',
+    '--font-size-label': '0.78125rem',
+    '--font-size-body': '0.8125rem',
+    '--font-size-title': '0.9375rem'
+  };
+  for (const [token, value] of Object.entries(expectedTokens)) {
+    const escapedToken = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedValue = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      rootBody,
+      new RegExp(`${escapedToken}\\s*:\\s*${escapedValue};`),
+      `theme-tokens.css :root must define ${token}: ${value};`
+    );
+  }
+
+  // Extract inline <style> block from popup.html
+  const styleMatch = popupHtml.match(/<style>([\s\S]*?)<\/style>/i);
+  assert.ok(styleMatch, 'popup.html must contain a <style> block');
+  const popupCss = styleMatch[1];
+
+  // Zero fixed px font-size or font shorthand declarations
+  const pxFontSizes = popupCss.match(/font-size\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontSizes, [], `popup.html must not use fixed px font-size declarations: ${pxFontSizes.join(', ')}`);
+
+  const pxFontShorthands = popupCss.match(/(?:^|[;\s])font\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontShorthands, [], `popup.html must not use fixed px font shorthand declarations: ${pxFontShorthands.join(', ')}`);
+
+  // All font-size declarations reference shared --font-size-* tokens
+  const allFontSizes = popupCss.match(/font-size\s*:\s*([^;]+);/gi) || [];
+  assert.equal(allFontSizes.length, 15, 'popup.html must declare all 15 font sizes using shared tokens');
+  for (const decl of allFontSizes) {
+    assert.match(decl, /font-size\s*:\s*var\(--font-size-[a-z-]+\);/i, `Expected shared typography token in "${decl}"`);
+  }
+
+  // Verify key popup elements and text-based form controls use shared tokens
+  assert.match(popupCss, /\bbody\s*\{[^}]*font-size:\s*var\(--font-size-body\);/s);
+  assert.match(popupCss, /\bh1\s*\{[^}]*font-size:\s*var\(--font-size-title\);/s);
+  assert.match(popupCss, /\.segmented-btn\s*\{[^}]*font-size:\s*var\(--font-size-sm\);/s);
+  assert.match(popupCss, /select\.compact-select\s*\{[^}]*font-size:\s*var\(--font-size-md\);/s);
+
+  // .segmented-control allows wrapping to prevent clipping/overflow at 200% text-only zoom
+  const segmentedControlMatch = popupCss.match(/\.segmented-control\s*\{([^}]*)\}/s);
+  assert.ok(segmentedControlMatch, 'popup.html must define .segmented-control');
+  const segmentedControlBody = segmentedControlMatch[1];
+  assert.match(segmentedControlBody, /flex-wrap:\s*wrap;/, '.segmented-control must allow wrapping');
+  assert.match(segmentedControlBody, /max-width:\s*100%;/, '.segmented-control must cap max-width at 100%');
+  assert.match(segmentedControlBody, /flex-shrink:\s*1;/, '.segmented-control must set flex-shrink: 1');
+  assert.doesNotMatch(segmentedControlBody, /flex-shrink:\s*0;/, '.segmented-control must not disable flex shrinking');
+});

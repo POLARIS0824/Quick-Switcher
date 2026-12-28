@@ -721,3 +721,39 @@ test('panel bounds zoomed height with scrolling, enables list pointer-events, cl
   assert.equal(scrollCalls[2].el, cards[5]);
   assert.deepEqual({ ...scrollCalls[2].opts }, { block: 'nearest', inline: 'nearest' });
 });
+
+test('panel Shadow DOM anchors :host font-size to medium and uses em typography without fixed px font sizes', () => {
+  const { page } = createFocusAwareEnv();
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Docs', url: 'https://docs.example.com' }
+    ],
+    selectedIndex: 0
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const styleEl = host.shadowRoot.children.find((c) => c.tagName === 'STYLE');
+  assert.ok(styleEl && typeof styleEl.textContent === 'string');
+  const css = styleEl.textContent;
+
+  // :host sets all: initial followed by font-size: medium to inherit browser default font size
+  const hostRuleMatch = css.match(/:host\s*\{([^}]*)\}/s);
+  assert.ok(hostRuleMatch, 'panel CSS must define a :host rule');
+  const hostBody = hostRuleMatch[1];
+  assert.match(hostBody, /all:\s*initial;\s*font-size:\s*medium;/s, ':host must declare font-size: medium after all: initial');
+
+  // Zero fixed px font-size or font shorthand declarations anywhere in panel CSS
+  const pxFontSizes = css.match(/font-size\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontSizes, [], `panel CSS must not use fixed px font-size declarations: ${pxFontSizes.join(', ')}`);
+
+  const pxFontShorthands = css.match(/(?:^|[;\s])font\s*:\s*[^;]*\bpx\b[^;]*;/gi) || [];
+  assert.deepEqual(pxFontShorthands, [], `panel CSS must not use fixed px font shorthand declarations: ${pxFontShorthands.join(', ')}`);
+
+  // .x-tab-switcher-name and .x-tab-switcher-host use em units matching 16px baseline
+  assert.match(css, /\.x-tab-switcher-name\s*\{[^}]*font-size:\s*0\.71875em;/s);
+  assert.match(css, /\.x-tab-switcher-host\s*\{[^}]*font-size:\s*0\.6875em;/s);
+  assert.match(
+    css,
+    /@media \(max-width: 860px\)\s*\{[\s\S]*\.x-tab-switcher-name\s*\{[^}]*font-size:\s*0\.65625em;/s
+  );
+});

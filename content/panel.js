@@ -1126,6 +1126,7 @@
     return `
       :host {
         all: initial;
+        font-size: medium;
       }
       #${PANEL_ID},
       #${PANEL_ID} * {
@@ -1468,7 +1469,7 @@
         min-width: 0;
         display: block;
         color: #172033;
-        font-size: 11.5px;
+        font-size: 0.71875em;
         font-weight: 500;
         line-height: 1.16;
         letter-spacing: 0;
@@ -1482,7 +1483,7 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         color: rgba(23, 32, 51, 0.82);
-        font-size: 11px;
+        font-size: 0.6875em;
         font-weight: 560;
         line-height: 1.18;
       }
@@ -1521,7 +1522,7 @@
           gap: 0;
         }
         .x-tab-switcher-name {
-          font-size: 10.5px;
+          font-size: 0.65625em;
           line-height: 1.14;
         }
         .x-tab-switcher-host {
