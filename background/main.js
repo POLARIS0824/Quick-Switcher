@@ -3481,6 +3481,29 @@ async function flushDeferredHostClose(sender, deferredCloseId, excludeTabId, fal
   }
 }
 
+function hasKnownOpenPanelOrOpening() {
+  return sessionCoordinator.hasOpenHostOrActiveOpening() ||
+    activePanelSessionByHostTabId.size > 0;
+}
+
+function isLikelyOpenOrOpeningForTab(tab) {
+  if (!tab || typeof tab !== 'object') {
+    return false;
+  }
+  if (isSwitcherPopupHostTab(tab)) {
+    return true;
+  }
+  if (typeof tab.id === 'number' && activePanelSessionByHostTabId.has(tab.id)) {
+    return true;
+  }
+  if (typeof tab.windowId === 'number' &&
+      typeof tab.id === 'number' &&
+      tabSwitcherHostTabIdByWindowId.get(tab.windowId) === tab.id) {
+    return true;
+  }
+  return sessionCoordinator.hasActiveOpeningForTab(tab);
+}
+
 function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
   const observedAt = Number(commandObservedAt);
   const commandStartedAt = Number.isFinite(observedAt) && observedAt > 0
@@ -3495,9 +3518,11 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
   if (!tab || typeof tab.id !== 'number') {
     return;
   }
-  const activeTabZoomReady = (canHostSwitcherSurface(tab) && !isTabSwitcherExtensionPageMessageTarget(tab))
+  const shouldQueryActiveTabZoom = canHostSwitcherSurface(tab) &&
+    !isTabSwitcherExtensionPageMessageTarget(tab);
+  const prefetchedActiveTabZoomReady = (shouldQueryActiveTabZoom && !isLikelyOpenOrOpeningForTab(tab))
     ? queryTabZoomFactor(tab.id)
-    : Promise.resolve(null);
+    : null;
   clearScheduledSwitcherThumbnailCapture(tab.id);
   advanceExistingTabSwitcherOnTab(tab, source, (didAdvance) => {
     if (didAdvance) {
@@ -3562,6 +3587,11 @@ function triggerTabSwitcherForTab(tab, source, commandObservedAt, prefetched) {
       });
     const tabQueryReady = (prefetched && prefetched.tabQueryReady) ||
       queryAllTabs();
+    const activeTabZoomReady = prefetchedActiveTabZoomReady || (
+      shouldQueryActiveTabZoom
+        ? queryTabZoomFactor(tab.id)
+        : Promise.resolve(null)
+    );
 
     Promise.all([startupStateReady, tabQueryReady, shortcutReady, settingsReady, activeTabZoomReady]).then(async (results) => {
       if (!tabSwitcherEnabledCache) {
@@ -3849,16 +3879,23 @@ chrome.commands.onCommand.addListener(function(command) {
   if (command !== SHOW_TAB_SWITCHER_COMMAND_NAME) {
     return;
   }
+  if (switcherSettingsLoaded && !tabSwitcherEnabledCache) {
+    sessionCoordinator.clearAllHosts();
+    activePanelSessionByHostTabId.clear();
+    return;
+  }
   const commandObservedAt = Date.now();
   const source = 'commands-tab-switcher';
-  const prefetched = {
-    startupStateReady: ensureTabSwitcherStateLoaded().catch(() => {}),
-    settingsReady: ensureSwitcherSettingsLoaded().catch(() => {}),
-    shortcutReady: new Promise((resolve) => {
-      getConfiguredTabSwitcherShortcut(resolve);
-    }),
-    tabQueryReady: queryAllTabs()
-  };
+  const prefetched = hasKnownOpenPanelOrOpening()
+    ? null
+    : {
+      startupStateReady: ensureTabSwitcherStateLoaded().catch(() => {}),
+      settingsReady: ensureSwitcherSettingsLoaded().catch(() => {}),
+      shortcutReady: new Promise((resolve) => {
+        getConfiguredTabSwitcherShortcut(resolve);
+      }),
+      tabQueryReady: queryAllTabs()
+    };
   chrome.tabs.query({ active: true, currentWindow: true }, function(activeTabs) {
     const tab = activeTabs && activeTabs[0] ? activeTabs[0] : null;
     appendDebugLog('command', `Shortcut triggered: ${command}`, {
