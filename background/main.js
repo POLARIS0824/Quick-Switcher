@@ -45,7 +45,7 @@ const SWITCHER_POPUP_HEIGHT = 216;
 const SWITCHER_POPUP_TWO_ROW_HEIGHT = 388;
 const SWITCHER_POPUP_READY_TIMEOUT_MS = 1000;
 
-const KEY_OBSERVER_FILES = ['shared/shortcut.js', 'content/key-observer.js'];
+const KEY_OBSERVER_FILES = ['content/key-observer.js'];
 const PANEL_FILES = ['shared/shortcut.js', 'content/capture-guard.js', 'content/panel.js'];
 
 const TAB_SWITCHER_LIMIT = SETTINGS_SCHEMA.DEFAULTS.panelTabCount;
