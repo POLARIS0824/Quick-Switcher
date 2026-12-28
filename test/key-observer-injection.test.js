@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
 const { createBackgroundHarness } = require('./helpers/background-harness');
 function createObserverManager(mockChrome) {
@@ -225,4 +228,144 @@ test('armTabSwitcherShortcutReleaseObserverOnTab skips lazy injection for discar
   await h.flush();
 
   assert.equal(h.calls.injections.length, 0, 'guarded tabs must never trigger lazy executeScript injection');
+});
+
+test('manifest content_scripts[0].js and KEY_OBSERVER_FILES inject only content/key-observer.js', async () => {
+  const rootDir = path.join(__dirname, '..');
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest.json'), 'utf8'));
+  const observerContentScript = manifest.content_scripts[0];
+
+  assert.deepEqual(observerContentScript.js, ['content/key-observer.js']);
+  assert.equal(observerContentScript.js.includes('shared/shortcut.js'), false);
+  assert.deepEqual(observerContentScript.matches, ['<all_urls>']);
+  assert.equal(observerContentScript.run_at, 'document_start');
+  assert.equal(observerContentScript.all_frames, true);
+  assert.equal(observerContentScript.match_about_blank, true);
+  assert.equal(observerContentScript.match_origin_as_fallback, true);
+
+  const h = createBackgroundHarness();
+  await h.flush();
+
+  const keyObserverFiles = Array.from(h.run('KEY_OBSERVER_FILES'));
+  const panelFiles = Array.from(h.run('PANEL_FILES'));
+  assert.deepEqual(keyObserverFiles, ['content/key-observer.js']);
+  assert.equal(keyObserverFiles.includes('shared/shortcut.js'), false);
+  assert.equal(panelFiles.includes('shared/shortcut.js'), true, 'PANEL_FILES must retain shared/shortcut.js');
+
+  const tab = { id: 80, windowId: 1, status: 'complete', url: 'https://example.com' };
+  const injected = await h.run('injectShortcutKeyObserverFiles')(tab);
+  assert.equal(injected, true);
+  assert.equal(h.calls.injections.length, 1);
+  assert.deepEqual(Array.from(h.calls.injections[0].files), ['content/key-observer.js']);
+  assert.equal(h.calls.injections[0].target.allFrames, true);
+});
+
+test('content/key-observer.js initializes, arms, relays modifier release, and cleans up without shared/shortcut.js', () => {
+  const observerPath = path.join(__dirname, '../content/key-observer.js');
+  const observerCode = fs.readFileSync(observerPath, 'utf8');
+
+  const windowListeners = new Map();
+  const runtimeListeners = [];
+  const sentMessages = [];
+
+  const mockWindow = {
+    addEventListener(type, fn, capture) {
+      if (!windowListeners.has(type)) {
+        windowListeners.set(type, []);
+      }
+      windowListeners.get(type).push({ fn, capture: Boolean(capture) });
+    },
+    removeEventListener(type, fn, capture) {
+      const list = windowListeners.get(type);
+      if (!list) return;
+      const idx = list.findIndex((entry) => entry.fn === fn && entry.capture === Boolean(capture));
+      if (idx !== -1) {
+        list.splice(idx, 1);
+      }
+    }
+  };
+
+  const sandbox = {
+    window: mockWindow,
+    Date,
+    Number,
+    Array,
+    Boolean,
+    Object,
+    chrome: {
+      runtime: {
+        id: 'test-extension-id',
+        lastError: null,
+        onMessage: {
+          addListener(fn) {
+            runtimeListeners.push(fn);
+          },
+          removeListener(fn) {
+            const idx = runtimeListeners.indexOf(fn);
+            if (idx !== -1) {
+              runtimeListeners.splice(idx, 1);
+            }
+          }
+        },
+        sendMessage(message, callback) {
+          sentMessages.push({ ...message });
+          if (typeof callback === 'function') {
+            callback();
+          }
+        }
+      }
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+
+  const context = vm.createContext(sandbox);
+  assert.equal(vm.runInContext('typeof QuickSwitchShortcut', context), 'undefined');
+
+  vm.runInContext(observerCode, context, { filename: 'content/key-observer.js' });
+
+  assert.equal(vm.runInContext('typeof QuickSwitchShortcut', context), 'undefined');
+
+  // 1. Initialization
+  const runtime = mockWindow._quickswitch_shortcut_key_observer_2026_unique_;
+  assert.ok(runtime, 'observer runtime must be installed on window');
+  assert.equal(runtime.isAlive(), true, 'observer runtime must report alive after initialization');
+  assert.equal((windowListeners.get('keydown') || []).length, 1);
+  assert.equal((windowListeners.get('keyup') || []).length, 1);
+  assert.equal((windowListeners.get('blur') || []).length, 1);
+  assert.equal(runtimeListeners.length, 1);
+
+  // 2. Arming via runtime message
+  let armResponse = null;
+  runtimeListeners[0]({
+    action: 'armTabSwitcherShortcutRelease',
+    keys: ['Alt'],
+    commandStartedAt: Date.now()
+  }, {}, (res) => {
+    armResponse = res ? { ...res } : res;
+  });
+  assert.deepEqual(armResponse, { ok: true });
+
+  // 3. Modifier release relay on trusted keyup
+  const keyupListener = windowListeners.get('keyup')[0].fn;
+  keyupListener({
+    isTrusted: true,
+    key: 'Alt',
+    code: 'AltLeft',
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false
+  });
+  assert.deepEqual(sentMessages, [
+    { action: 'notifyTabSwitcherShortcutModifierReleased', key: 'Alt' }
+  ]);
+
+  // 4. Cleanup
+  runtime.cleanup();
+  assert.equal(runtime.isAlive(), false, 'observer runtime must report not alive after cleanup');
+  assert.equal((windowListeners.get('keydown') || []).length, 0);
+  assert.equal((windowListeners.get('keyup') || []).length, 0);
+  assert.equal((windowListeners.get('blur') || []).length, 0);
+  assert.equal(runtimeListeners.length, 0);
 });
