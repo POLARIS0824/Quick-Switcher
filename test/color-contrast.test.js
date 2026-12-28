@@ -418,3 +418,66 @@ test('WCAG 2.2 SC 1.4.3 (light mode): content/panel.js inactive card text meets 
     }
   }
 });
+
+test('WCAG 2.2 SC 1.4.3 (dark mode): content/panel.js inactive and hovered card text meets >= 4.5:1 over worst-case page backdrops', () => {
+  const darkPanelMatch = PANEL_JS.match(/#\$\{PANEL_ID\}\[data-theme="dark"\]\s*\{([\s\S]*?)\n\s*\}/);
+  assert.ok(darkPanelMatch, 'Could not locate dark panel style block in content/panel.js');
+
+  const backgroundMatch = darkPanelMatch[1].match(/background\s*:\s*([\s\S]*?);/);
+  assert.ok(backgroundMatch, 'Could not locate dark panel background declaration in content/panel.js');
+
+  const radialMatch = backgroundMatch[1].match(/radial-gradient\(([\s\S]*?)\)\s*,/);
+  const linearMatch = backgroundMatch[1].match(/linear-gradient\(([\s\S]*?)\)\s*$/);
+  assert.ok(radialMatch, 'Could not parse radial-gradient layer from dark panel background');
+  assert.ok(linearMatch, 'Could not parse linear-gradient layer from dark panel background');
+
+  function extractStops(gradientArgs, label) {
+    const stops = gradientArgs.match(/rgba?\([^)]+\)/gi) || [];
+    assert.ok(stops.length > 0, `No color stops found in ${label}`);
+    return stops.map((stop) => ({ raw: stop, color: parseColor(stop) }));
+  }
+
+  const radialStops = extractStops(radialMatch[1], 'dark panel radial-gradient');
+  const linearStops = extractStops(linearMatch[1], 'dark panel linear-gradient');
+
+  function extractDarkRuleProperty(selector, property) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const ruleMatch = PANEL_JS.match(new RegExp(`(?:^|\\n)\\s*#\\$\\{PANEL_ID\\}\\[data-theme="dark"\\]\\s+${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(ruleMatch, `Could not locate dark-mode ${selector} rule in content/panel.js`);
+    const propMatch = ruleMatch[1].match(new RegExp(`${property}\\s*:\\s*([^;]+);`));
+    assert.ok(propMatch, `Could not locate ${property} property in dark-mode ${selector} rule`);
+    return parseColor(propMatch[1].trim());
+  }
+
+  const nameColor = extractDarkRuleProperty('.x-tab-switcher-name', 'color');
+  const hostColor = extractDarkRuleProperty('.x-tab-switcher-host', 'color');
+  const hoverBg = extractDarkRuleProperty('.x-tab-switcher-card:not([data-active="true"]):hover', 'background');
+
+  const pageBackdrops = ['#000000', '#1a1a1a', '#808080', '#ffffff'];
+  for (const backdrop of pageBackdrops) {
+    for (const linearStop of linearStops) {
+      const afterLinear = compositeOver(linearStop.color, backdrop);
+      for (const radialStop of radialStops) {
+        const panelSurface = compositeOver(radialStop.color, afterLinear);
+        const hoveredSurface = compositeOver(hoverBg, panelSurface);
+
+        for (const [stateLabel, surface] of [
+          ['inactive', panelSurface],
+          ['hovered', hoveredSurface]
+        ]) {
+          for (const [label, textColor] of [
+            ['.x-tab-switcher-name', nameColor],
+            ['.x-tab-switcher-host', hostColor]
+          ]) {
+            const compositedText = compositeOver(textColor, surface);
+            const ratio = contrastRatio(compositedText, surface);
+            assert.ok(
+              ratio >= 4.5,
+              `dark panel ${stateLabel} ${label} over ${backdrop} (linear=${linearStop.raw}, radial=${radialStop.raw}) failed 4.5:1: got ${ratio.toFixed(2)}:1`
+            );
+          }
+        }
+      }
+    }
+  }
+});

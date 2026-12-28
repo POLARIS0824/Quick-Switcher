@@ -1156,7 +1156,7 @@
       }
       #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card:not([data-active="true"]):hover {
         border-color: rgba(148, 163, 184, 0.32);
-        background: rgba(30, 41, 59, 0.4);
+        background: rgba(51, 65, 85, 0.45);
       }
       #${PANEL_ID} {
         all: unset;
@@ -1537,8 +1537,8 @@
         color-scheme: dark;
         color: #f8fafc;
         background:
-          radial-gradient(120% 150% at 12% -22%, rgba(71, 85, 105, 0.4) 0%, rgba(30, 41, 59, 0.5) 40%, rgba(8, 13, 24, 0.44) 100%),
-          linear-gradient(135deg, rgba(30, 41, 59, 0.54), rgba(8, 13, 24, 0.46));
+          radial-gradient(120% 150% at 12% -22%, rgba(71, 85, 105, 0.50) 0%, rgba(30, 41, 59, 0.72) 40%, rgba(8, 13, 24, 0.82) 100%),
+          linear-gradient(135deg, rgba(30, 41, 59, 0.88), rgba(8, 13, 24, 0.82));
         box-shadow:
           0 26px 82px rgba(0, 0, 0, 0.38),
           0 5px 18px rgba(0, 0, 0, 0.18),
@@ -1568,7 +1568,7 @@
         color: #f8fafc;
       }
       #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-host {
-        color: rgba(248, 250, 252, 0.72);
+        color: rgba(248, 250, 252, 0.82);
       }
       #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-thumb {
         background: color-mix(in srgb, var(--x-tab-switcher-card-accent, var(--x-tab-switcher-accent)) 18%, rgba(15, 23, 42, 0.92));
