@@ -1523,14 +1523,15 @@
           gap: 4px;
         }
         .x-tab-switcher-meta {
-          gap: 0;
+          gap: 2px;
         }
         .x-tab-switcher-name {
           font-size: 0.65625em;
           line-height: 1.14;
         }
         .x-tab-switcher-host {
-          display: none;
+          font-size: 0.625em;
+          line-height: 1.15;
         }
       }
       #${PANEL_ID}[data-theme="dark"] {
@@ -1901,9 +1902,11 @@
       name.title = title;
       name.textContent = title;
       nameRow.appendChild(name);
+      const hostText = options.getHostLabel(url) || url;
       const hostLabel = doc.createElement('div');
       hostLabel.className = 'x-tab-switcher-host';
-      hostLabel.textContent = options.getHostLabel(url) || url;
+      hostLabel.title = hostText;
+      hostLabel.textContent = hostText;
       meta.appendChild(nameRow);
       meta.appendChild(hostLabel);
       selectBtn.appendChild(thumb);

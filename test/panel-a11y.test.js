@@ -764,6 +764,80 @@ test('panel Shadow DOM anchors :host font-size to medium and uses em typography 
     css,
     /@media \(max-width: 860px\)\s*\{[\s\S]*\.x-tab-switcher-name\s*\{[^}]*font-size:\s*0\.65625em;/s
   );
+  assert.match(
+    css,
+    /@media \(max-width: 860px\)\s*\{[\s\S]*\.x-tab-switcher-host\s*\{[^}]*font-size:\s*0\.625em;/s
+  );
+});
+
+test('narrow viewports keep .x-tab-switcher-host visible with ellipsis truncation, 2px meta gap, and hostLabel.title tooltips', () => {
+  const { page } = createFocusAwareEnv();
+  page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [
+      { id: 1, title: 'Docs', url: 'https://www.docs.example.com/guide' },
+      { id: 2, title: 'Long Subdomain', url: 'https://very-long-subdomain.internal.example.org/path' },
+      { id: 3, title: 'Fallback URL', url: 'about:blank' }
+    ],
+    selectedIndex: 0
+  });
+
+  const host = page.rootEl.children.find((c) => c.id === HOST_ID);
+  const styleEl = host.shadowRoot.children.find((c) => c.tagName === 'STYLE');
+  assert.ok(styleEl && typeof styleEl.textContent === 'string');
+  const css = styleEl.textContent;
+
+  // Base .x-tab-switcher-host preserves single-line ellipsis truncation
+  const baseHostRuleMatch = css.match(/\.x-tab-switcher-host\s*\{([^}]*)\}/);
+  assert.ok(baseHostRuleMatch, 'Panel CSS must define base .x-tab-switcher-host rule');
+  const baseHostRule = baseHostRuleMatch[1];
+  assert.match(baseHostRule, /min-width:\s*0;/);
+  assert.match(baseHostRule, /overflow:\s*hidden;/);
+  assert.match(baseHostRule, /text-overflow:\s*ellipsis;/);
+  assert.match(baseHostRule, /white-space:\s*nowrap;/);
+
+  // Extract @media (max-width: 860px) block via brace balancing
+  const mediaStart = css.indexOf('@media (max-width: 860px)');
+  assert.notEqual(mediaStart, -1, 'Panel CSS must define @media (max-width: 860px)');
+  const openBrace = css.indexOf('{', mediaStart);
+  let depth = 0;
+  let mediaEnd = -1;
+  for (let i = openBrace; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        mediaEnd = i;
+        break;
+      }
+    }
+  }
+  assert.notEqual(mediaEnd, -1, '@media (max-width: 860px) block must be balanced');
+  const narrowMediaCss = css.slice(openBrace + 1, mediaEnd);
+
+  // .x-tab-switcher-meta uses compact 2px gap at narrow viewports
+  const narrowMetaMatch = narrowMediaCss.match(/\.x-tab-switcher-meta\s*\{([^}]*)\}/);
+  assert.ok(narrowMetaMatch, '@media (max-width: 860px) must style .x-tab-switcher-meta');
+  assert.match(narrowMetaMatch[1], /gap:\s*2px;/);
+
+  // .x-tab-switcher-host stays visible (no display: none) with compact relative em typography
+  const narrowHostMatch = narrowMediaCss.match(/\.x-tab-switcher-host\s*\{([^}]*)\}/);
+  assert.ok(narrowHostMatch, '@media (max-width: 860px) must style .x-tab-switcher-host');
+  assert.doesNotMatch(narrowHostMatch[1], /display:\s*none\b/i, '.x-tab-switcher-host must not be hidden at max-width: 860px');
+  assert.match(narrowHostMatch[1], /font-size:\s*0\.625em;/);
+  assert.match(narrowHostMatch[1], /line-height:\s*1\.15;/);
+
+  // Rendered cards expose resolved host text on both textContent and title
+  const hostLabels = host.shadowRoot.querySelectorAll('.x-tab-switcher-host');
+  assert.equal(hostLabels.length, 3);
+  const expectedHosts = [
+    'docs.example.com',
+    'very-long-subdomain.internal.example.org',
+    'about:blank'
+  ];
+  hostLabels.forEach((label, idx) => {
+    assert.equal(label.textContent, expectedHosts[idx]);
+    assert.equal(label.title, expectedHosts[idx]);
+  });
 });
 
 test('panel CSS defines visually hidden .x-tab-switcher-sr-only rule for live status region', () => {
