@@ -189,11 +189,15 @@ function mixSrgb(colorA, weightA, colorB) {
   const b = typeof colorB === 'string' ? parseColor(colorB) : colorB;
   const wA = weightA;
   const wB = 1 - wA;
+  const alpha = a.a * wA + b.a * wB;
+  if (alpha === 0) {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
   return {
-    r: a.r * wA + b.r * wB,
-    g: a.g * wA + b.g * wB,
-    b: a.b * wA + b.b * wB,
-    a: 1
+    r: (a.r * a.a * wA + b.r * b.a * wB) / alpha,
+    g: (a.g * a.a * wA + b.g * b.a * wB) / alpha,
+    b: (a.b * a.a * wA + b.b * b.a * wB) / alpha,
+    a: alpha
   };
 }
 
@@ -322,10 +326,63 @@ test('WCAG 2.2 SC 1.4.11: content/panel.js active card borders meet >= 3.0:1 for
     'Dark active card rule should inherit the calibrated border tokens instead of a low-opacity override'
   );
 
+  function extractPanelGradientStops(block, label) {
+    const backgroundMatch = block.match(/background\s*:\s*([\s\S]*?);/);
+    assert.ok(backgroundMatch, `Could not locate ${label} background declaration in content/panel.js`);
+
+    const radialMatch = backgroundMatch[1].match(/radial-gradient\(([\s\S]*?)\)\s*,/);
+    const linearMatch = backgroundMatch[1].match(/linear-gradient\(([\s\S]*?)\)\s*$/);
+    assert.ok(radialMatch, `Could not parse radial-gradient layer from ${label} background`);
+    assert.ok(linearMatch, `Could not parse linear-gradient layer from ${label} background`);
+
+    function parseStops(gradientArgs, layerLabel) {
+      const stops = gradientArgs.match(/rgba?\([^)]+\)/gi) || [];
+      assert.ok(stops.length > 0, `No color stops found in ${layerLabel}`);
+      return stops.map((raw) => ({ raw, color: parseColor(raw) }));
+    }
+
+    return {
+      radialStops: parseStops(radialMatch[1], `${label} radial-gradient`),
+      linearStops: parseStops(linearMatch[1], `${label} linear-gradient`)
+    };
+  }
+
+  function extractActiveCardFillStops(ruleRegex, label) {
+    const ruleMatch = PANEL_JS.match(ruleRegex);
+    assert.ok(ruleMatch, `Could not locate ${label} rule in content/panel.js`);
+    const bgMatch = ruleMatch[1].match(/background\s*:\s*([\s\S]*?);/);
+    assert.ok(bgMatch, `Could not locate background declaration in ${label} rule`);
+
+    const stopRegex = /color-mix\(\s*in srgb\s*,\s*var\(--x-tab-switcher-card-accent,\s*var\(--x-tab-switcher-accent\)\)\s*([\d.]+)%\s*,\s*(rgba?\([^)]+\))\s*\)/gi;
+    const stops = [];
+    let match;
+    while ((match = stopRegex.exec(bgMatch[1])) !== null) {
+      stops.push({
+        weight: parseFloat(match[1]) / 100,
+        raw: match[2],
+        base: parseColor(match[2])
+      });
+    }
+    assert.ok(stops.length > 0, `No color-mix stops found in ${label} background`);
+    return stops;
+  }
+
+  const lightGradients = extractPanelGradientStops(lightBlockMatch[1], 'light panel');
+  const darkGradients = extractPanelGradientStops(darkBlockMatch[1], 'dark panel');
+  const lightActiveCardStops = extractActiveCardFillStops(
+    /(?:^|\n)\s*\.x-tab-switcher-card\[data-active="true"\]\s*\{([^}]*)\}/,
+    'light active card'
+  );
+  const darkActiveCardStops = extractActiveCardFillStops(
+    /(?:^|\n)\s*#\$\{PANEL_ID\}\[data-theme="dark"\]\s+\.x-tab-switcher-card\[data-active="true"\]\s*\{([^}]*)\}/,
+    'dark active card'
+  );
+
   const lightPanelSurface = parseColor('#f1f5f9');
   const lightWhite = parseColor('#ffffff');
   const darkPanelSurface = parseColor('#1e293b');
   const darkPanelLow = parseColor('#080d18');
+  const pageBackdrops = ['#000000', '#0f172a', '#808080', '#ffffff'];
 
   for (const [accentName, rgb] of Object.entries(PANEL_ACCENT_RGB_CHOICES)) {
     const accentColor = rgb
@@ -362,6 +419,50 @@ test('WCAG 2.2 SC 1.4.11: content/panel.js active card borders meet >= 3.0:1 for
       darkVsCard >= 3.0,
       `panel dark active border (${accentName}) vs dark active card bg failed 3.0:1: got ${darkVsCard.toFixed(2)}:1`
     );
+
+    for (const backdrop of pageBackdrops) {
+      for (const linearStop of lightGradients.linearStops) {
+        const afterLinear = compositeOver(linearStop.color, backdrop);
+        for (const radialStop of lightGradients.radialStops) {
+          const panelSurface = compositeOver(radialStop.color, afterLinear);
+          const panelRatio = contrastRatio(lightBorder, panelSurface);
+          assert.ok(
+            panelRatio >= 3.0,
+            `panel light active border (${accentName}) over ${backdrop} (linear=${linearStop.raw}, radial=${radialStop.raw}) failed 3.0:1: got ${panelRatio.toFixed(2)}:1`
+          );
+
+          for (const cardStop of lightActiveCardStops) {
+            const cardFill = compositeOver(mixSrgb(accentColor, cardStop.weight, cardStop.base), panelSurface);
+            const cardRatio = contrastRatio(lightBorder, cardFill);
+            assert.ok(
+              cardRatio >= 3.0,
+              `panel light active border (${accentName}) vs composited active card fill (${cardStop.weight * 100}%/${cardStop.raw}) over ${backdrop} failed 3.0:1: got ${cardRatio.toFixed(2)}:1`
+            );
+          }
+        }
+      }
+
+      for (const linearStop of darkGradients.linearStops) {
+        const afterLinear = compositeOver(linearStop.color, backdrop);
+        for (const radialStop of darkGradients.radialStops) {
+          const panelSurface = compositeOver(radialStop.color, afterLinear);
+          const panelRatio = contrastRatio(darkBorder, panelSurface);
+          assert.ok(
+            panelRatio >= 3.0,
+            `panel dark active border (${accentName}) over ${backdrop} (linear=${linearStop.raw}, radial=${radialStop.raw}) failed 3.0:1: got ${panelRatio.toFixed(2)}:1`
+          );
+
+          for (const cardStop of darkActiveCardStops) {
+            const cardFill = compositeOver(mixSrgb(accentColor, cardStop.weight, cardStop.base), panelSurface);
+            const cardRatio = contrastRatio(darkBorder, cardFill);
+            assert.ok(
+              cardRatio >= 3.0,
+              `panel dark active border (${accentName}) vs composited active card fill (${cardStop.weight * 100}%/${cardStop.raw}) over ${backdrop} failed 3.0:1: got ${cardRatio.toFixed(2)}:1`
+            );
+          }
+        }
+      }
+    }
   }
 });
 
