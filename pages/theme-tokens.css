@@ -104,3 +104,16 @@
     --color-switch-thumb: #ffffff;
   }
 }
+
+@media (forced-colors: active) {
+  :root {
+    --fc-surface: Canvas;
+    --fc-text: CanvasText;
+    --fc-border: CanvasText;
+    --fc-button-bg: ButtonFace;
+    --fc-button-fg: ButtonText;
+    --fc-selected-bg: Highlight;
+    --fc-selected-fg: HighlightText;
+    --fc-focus: Highlight;
+  }
+}

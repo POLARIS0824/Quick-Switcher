@@ -1590,6 +1590,69 @@
         white-space: nowrap;
         border: 0;
       }
+      @media (forced-colors: active) {
+        #${PANEL_ID},
+        #${PANEL_ID}[data-theme="dark"] {
+          --fc-surface: Canvas;
+          --fc-text: CanvasText;
+          --fc-border: CanvasText;
+          --fc-button-bg: ButtonFace;
+          --fc-button-fg: ButtonText;
+          --fc-selected-bg: Highlight;
+          --fc-selected-fg: HighlightText;
+          --fc-focus: Highlight;
+          --x-tab-switcher-focus-ring-inner: Canvas;
+          --x-tab-switcher-focus-ring-outer: Highlight;
+          background: var(--fc-surface);
+          color: var(--fc-text);
+          border: 2px solid var(--fc-border);
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          box-shadow: none;
+        }
+        #${PANEL_ID} .x-tab-switcher-card,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card {
+          border: 1px solid transparent;
+          background: var(--fc-surface);
+          color: var(--fc-text);
+          box-shadow: none;
+        }
+        #${PANEL_ID} .x-tab-switcher-card[data-active="true"],
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card[data-active="true"] {
+          border: 2px solid var(--fc-selected-bg);
+          background: var(--fc-selected-bg);
+          color: var(--fc-selected-fg);
+          box-shadow: none;
+        }
+        #${PANEL_ID} .x-tab-switcher-card[data-active="true"] .x-tab-switcher-name,
+        #${PANEL_ID} .x-tab-switcher-card[data-active="true"] .x-tab-switcher-host,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card[data-active="true"] .x-tab-switcher-name,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card[data-active="true"] .x-tab-switcher-host {
+          color: inherit;
+        }
+        #${PANEL_ID} .x-tab-switcher-card[data-active="true"] .x-tab-switcher-select-btn:focus-visible,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-card[data-active="true"] .x-tab-switcher-select-btn:focus-visible {
+          outline: 2px solid var(--fc-selected-fg);
+          outline-offset: 2px;
+        }
+        #${PANEL_ID} .x-tab-switcher-close-btn,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-close-btn {
+          border: 1px solid var(--fc-button-fg);
+          background: var(--fc-button-bg);
+          color: var(--fc-button-fg);
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          box-shadow: none;
+        }
+        #${PANEL_ID} .x-tab-switcher-close-btn:hover,
+        #${PANEL_ID} .x-tab-switcher-close-btn:focus-visible,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-close-btn:hover,
+        #${PANEL_ID}[data-theme="dark"] .x-tab-switcher-close-btn:focus-visible {
+          border-color: var(--fc-selected-bg);
+          background: var(--fc-selected-bg) !important;
+          color: var(--fc-selected-fg) !important;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         #${PANEL_ID},
         #${PANEL_ID}[data-closing="true"] {

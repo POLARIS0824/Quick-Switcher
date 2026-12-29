@@ -393,3 +393,21 @@ footer {
     padding: 14px 16px;
   }
 }
+
+@media (forced-colors: active) {
+  .lang-switch {
+    border-color: var(--fc-border);
+  }
+
+  .lang-btn {
+    border: 1px solid transparent;
+    color: var(--fc-text);
+  }
+
+  .lang-btn.active {
+    background-color: var(--fc-selected-bg);
+    color: var(--fc-selected-fg);
+    border-color: var(--fc-selected-bg);
+    box-shadow: none;
+  }
+}
