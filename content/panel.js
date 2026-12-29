@@ -1167,7 +1167,7 @@
         all: unset;
         box-sizing: border-box;
         --x-tab-switcher-accent: #2563eb;
-        --x-tab-switcher-active-border-mix: 90%;
+        --x-tab-switcher-active-border-mix: 80%;
         --x-tab-switcher-active-border-base: #0f172a;
         --x-tab-switcher-card-width: clamp(136px, calc((100vw - 68px) / var(--x-tab-count, 5)), 204px);
         --x-tab-switcher-gap: 6px;
@@ -1535,7 +1535,7 @@
         }
       }
       #${PANEL_ID}[data-theme="dark"] {
-        --x-tab-switcher-active-border-mix: 70%;
+        --x-tab-switcher-active-border-mix: 60%;
         --x-tab-switcher-active-border-base: #ffffff;
         --x-tab-switcher-thumb-stroke-color: rgba(255, 255, 255, 0.24);
         --x-tab-switcher-focus-ring-inner: #0f172a;
