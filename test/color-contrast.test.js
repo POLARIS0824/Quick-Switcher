@@ -9,14 +9,46 @@ const ROOT = path.join(__dirname, '..');
 const TOKENS_CSS = fs.readFileSync(path.join(ROOT, 'pages/theme-tokens.css'), 'utf8');
 const FOCUS_CSS = fs.readFileSync(path.join(ROOT, 'pages/focus.css'), 'utf8');
 const POPUP_HTML = fs.readFileSync(path.join(ROOT, 'pages/popup.html'), 'utf8');
+const ONBOARDING_CSS = fs.readFileSync(path.join(ROOT, 'pages/onboarding.css'), 'utf8');
 const PANEL_JS = fs.readFileSync(path.join(ROOT, 'content/panel.js'), 'utf8');
 const { PANEL_ACCENT_RGB_CHOICES } = require(path.join(ROOT, 'shared/settings.js'));
 
+function extractMediaBlock(cssText, mediaQueryRegex) {
+  const match = cssText.match(mediaQueryRegex);
+  if (!match) return null;
+  const openBraceIndex = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let i = openBraceIndex; i < cssText.length; i += 1) {
+    if (cssText[i] === '{') depth += 1;
+    else if (cssText[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          start: match.index,
+          end: i + 1,
+          body: cssText.slice(openBraceIndex + 1, i)
+        };
+      }
+    }
+  }
+  return null;
+}
+
 function extractCustomProperties(cssText) {
   const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
-  const darkMatch = cleaned.match(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{([\s\S]*)\}\s*$/);
-  const darkSection = darkMatch ? darkMatch[1] : '';
-  const lightSection = darkMatch ? cleaned.slice(0, darkMatch.index) : cleaned;
+  const darkBlock = extractMediaBlock(cleaned, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
+  const forcedColorsBlock = extractMediaBlock(cleaned, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{/);
+
+  const excludedRanges = [darkBlock, forcedColorsBlock]
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start);
+  let lightSection = '';
+  let cursor = 0;
+  for (const range of excludedRanges) {
+    lightSection += cleaned.slice(cursor, range.start);
+    cursor = range.end;
+  }
+  lightSection += cleaned.slice(cursor);
 
   function parseBlock(section) {
     const vars = {};
@@ -29,8 +61,9 @@ function extractCustomProperties(cssText) {
   }
 
   const light = parseBlock(lightSection);
-  const dark = Object.assign({}, light, parseBlock(darkSection));
-  return { light, dark };
+  const dark = Object.assign({}, light, parseBlock(darkBlock ? darkBlock.body : ''));
+  const forcedColors = parseBlock(forcedColorsBlock ? forcedColorsBlock.body : '');
+  return { light, dark, forcedColors };
 }
 
 function parseColor(value) {
@@ -480,4 +513,93 @@ test('WCAG 2.2 SC 1.4.3 (dark mode): content/panel.js inactive and hovered card 
       }
     }
   }
+});
+
+test('WCAG 2.2 SC 1.4.11 (forced-colors): pages/theme-tokens.css defines shared --fc-* semantic tokens without polluting dark mode', () => {
+  const expectedTokens = {
+    '--fc-surface': 'Canvas',
+    '--fc-text': 'CanvasText',
+    '--fc-border': 'CanvasText',
+    '--fc-button-bg': 'ButtonFace',
+    '--fc-button-fg': 'ButtonText',
+    '--fc-selected-bg': 'Highlight',
+    '--fc-selected-fg': 'HighlightText',
+    '--fc-focus': 'Highlight'
+  };
+
+  for (const [token, value] of Object.entries(expectedTokens)) {
+    assert.equal(
+      themeTokens.forcedColors[token],
+      value,
+      `Expected ${token}: ${value} inside @media (forced-colors: active) in pages/theme-tokens.css`
+    );
+    assert.equal(
+      themeTokens.dark[token],
+      undefined,
+      `${token} must not leak into dark-mode custom properties`
+    );
+  }
+});
+
+test('WCAG 2.2 SC 1.4.11 (forced-colors): pages/popup.html wires shared --fc-* tokens to toggles, segmented buttons, swatches, and options', () => {
+  const darkBlock = extractMediaBlock(POPUP_HTML, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
+  const forcedBlock = extractMediaBlock(POPUP_HTML, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{/);
+  assert.ok(forcedBlock, 'pages/popup.html must define @media (forced-colors: active)');
+  assert.ok(
+    !darkBlock || forcedBlock.start > darkBlock.end,
+    'pages/popup.html @media (forced-colors: active) must appear after @media (prefers-color-scheme: dark)'
+  );
+
+  const css = forcedBlock.body;
+  assert.match(css, /\.slider\s*\{[^}]*border:\s*1px solid var\(--fc-border\);/);
+  assert.match(css, /\.slider:before\s*\{[^}]*var\(--fc-border\)/);
+  assert.match(css, /input:checked\s*\+\s*\.slider\s*\{[^}]*background-color:\s*var\(--fc-selected-bg\);/);
+  assert.match(css, /input:checked\s*\+\s*\.slider:before\s*\{[^}]*background-color:\s*var\(--fc-selected-fg\);/);
+  assert.match(css, /\.segmented-btn\s*\{[^}]*border-color:\s*transparent;[^}]*color:\s*var\(--fc-text\);/);
+  assert.match(css, /\.segmented-btn\[data-selected="true"\]\s*\{[^}]*background-color:\s*var\(--fc-selected-bg\);[^}]*color:\s*var\(--fc-selected-fg\);[^}]*border-color:\s*var\(--fc-selected-bg\);/);
+  assert.match(css, /\.color-swatch\s*\{[^}]*forced-color-adjust:\s*none;[^}]*border:\s*1px solid var\(--fc-border\);/);
+  assert.match(css, /\.color-swatch\[data-selected="true"\]\s*\{[^}]*outline:\s*2px solid var\(--fc-focus\);[^}]*outline-offset:\s*2px;/);
+  assert.match(css, /\.color-swatch:focus-visible\s*\{[^}]*outline:\s*[3-9]px solid var\(--fc-focus\);[^}]*outline-offset:\s*[3-9]px;/);
+  assert.match(css, /\.option\[data-selected="true"\]\s*\{[^}]*border:\s*2px solid var\(--fc-focus\);/);
+});
+
+test('WCAG 2.2 SC 1.4.11 (forced-colors): pages/onboarding.css styles .lang-btn and .lang-btn.active with shared --fc-* tokens', () => {
+  const forcedBlock = extractMediaBlock(ONBOARDING_CSS, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{/);
+  assert.ok(forcedBlock, 'pages/onboarding.css must define @media (forced-colors: active)');
+
+  const css = forcedBlock.body;
+  assert.match(css, /\.lang-btn\s*\{[^}]*border:\s*1px solid transparent;/);
+  assert.match(css, /\.lang-btn\.active\s*\{[^}]*background-color:\s*var\(--fc-selected-bg\);[^}]*color:\s*var\(--fc-selected-fg\);[^}]*border-color:\s*var\(--fc-selected-bg\);/);
+});
+
+test('WCAG 2.2 SC 1.4.11 (forced-colors): content/panel.js mirrors forced-colors tokens and rules after dark-theme selectors', () => {
+  const darkThemeIndex = PANEL_JS.indexOf('#${PANEL_ID}[data-theme="dark"] .x-tab-switcher-thumb');
+  const forcedBlock = extractMediaBlock(PANEL_JS, /@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{/);
+  assert.ok(darkThemeIndex !== -1, 'Could not locate dark-theme rules in content/panel.js');
+  assert.ok(forcedBlock, 'content/panel.js must define @media (forced-colors: active)');
+  assert.ok(
+    forcedBlock.start > darkThemeIndex,
+    'content/panel.js @media (forced-colors: active) must appear after dark-theme selectors'
+  );
+
+  const css = forcedBlock.body;
+  for (const [token, value] of Object.entries({
+    '--fc-surface': 'Canvas',
+    '--fc-text': 'CanvasText',
+    '--fc-border': 'CanvasText',
+    '--fc-button-bg': 'ButtonFace',
+    '--fc-button-fg': 'ButtonText',
+    '--fc-selected-bg': 'Highlight',
+    '--fc-selected-fg': 'HighlightText',
+    '--fc-focus': 'Highlight'
+  })) {
+    assert.match(css, new RegExp(`${token}\\s*:\\s*${value};`), `Missing mirrored ${token}: ${value} in content/panel.js`);
+  }
+
+  assert.match(css, /#\$\{PANEL_ID\}\[data-theme="dark"\]\s*\{[^}]*background:\s*var\(--fc-surface\);[^}]*color:\s*var\(--fc-text\);[^}]*border:\s*2px solid var\(--fc-border\);[^}]*backdrop-filter:\s*none;[^}]*box-shadow:\s*none;/);
+  assert.match(css, /\.x-tab-switcher-card\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--fc-surface\);/);
+  assert.match(css, /\.x-tab-switcher-card\[data-active="true"\]\s*\{[^}]*border:\s*2px solid var\(--fc-selected-bg\);[^}]*background:\s*var\(--fc-selected-bg\);[^}]*color:\s*var\(--fc-selected-fg\);/);
+  assert.match(css, /\.x-tab-switcher-card\[data-active="true"\]\s+\.x-tab-switcher-host\s*\{[^}]*color:\s*inherit;/);
+  assert.match(css, /\.x-tab-switcher-close-btn\s*\{[^}]*border:\s*1px solid var\(--fc-button-fg\);[^}]*background:\s*var\(--fc-button-bg\);[^}]*color:\s*var\(--fc-button-fg\);/);
+  assert.match(css, /\.x-tab-switcher-close-btn:focus-visible\s*\{[^}]*background:\s*var\(--fc-selected-bg\)\s*!important;[^}]*color:\s*var\(--fc-selected-fg\)\s*!important;/);
 });
