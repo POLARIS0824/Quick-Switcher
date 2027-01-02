@@ -82,9 +82,9 @@
 
     /* Semantic accent text vs primary solid fills */
     --color-accent-text: #60a5fa;
-    --color-primary-bg: #2563eb;
-    --color-primary-bg-hover: #1d4ed8;
-    --color-on-primary: #ffffff;
+    --color-primary-bg: #60a5fa;
+    --color-primary-bg-hover: #93c5fd;
+    --color-on-primary: #0f172a;
 
     /* Accent swatches calibrated for dark section surface and white checkmark */
     --accent-blue: #3b82f6;

@@ -188,12 +188,20 @@ test('WCAG 2.2 SC 1.4.11: focus ring tokens meet >= 3.0:1 contrast in light and 
     const outer = parseColor(focus['--focus-ring-outer']);
     const inner = parseColor(focus['--focus-ring-inner']);
 
-    for (const surfaceToken of ['--color-bg-popup', '--color-bg-page', '--color-surface-card', '--color-surface-section', '--color-surface-control']) {
-      const surface = parseColor(tokens[surfaceToken]);
+    for (const surfaceSpec of [
+      '--color-bg-popup',
+      '--color-bg-page',
+      '--color-surface-card',
+      '--color-surface-section',
+      '--color-surface-control',
+      ['--color-surface-card', '--color-accent-glow']
+    ]) {
+      const surface = resolveBackground(tokens, surfaceSpec);
+      const surfaceLabel = Array.isArray(surfaceSpec) ? surfaceSpec.join(' + ') : surfaceSpec;
       const outerRatio = contrastRatio(outer, surface);
       assert.ok(
         outerRatio >= 3.0,
-        `${mode} mode --focus-ring-outer vs ${surfaceToken} must be >= 3.0:1, got ${outerRatio.toFixed(2)}:1`
+        `${mode} mode --focus-ring-outer vs ${surfaceLabel} must be >= 3.0:1, got ${outerRatio.toFixed(2)}:1`
       );
     }
 
@@ -203,11 +211,13 @@ test('WCAG 2.2 SC 1.4.11: focus ring tokens meet >= 3.0:1 contrast in light and 
       `${mode} mode --focus-ring-inner vs --focus-ring-outer must be >= 3.0:1, got ${innerVsOuter.toFixed(2)}:1`
     );
 
-    const innerVsPrimary = contrastRatio(inner, parseColor(tokens['--color-primary-bg']));
-    assert.ok(
-      innerVsPrimary >= 3.0,
-      `${mode} mode --focus-ring-inner vs --color-primary-bg must be >= 3.0:1, got ${innerVsPrimary.toFixed(2)}:1`
-    );
+    for (const primaryToken of ['--color-primary-bg', '--color-primary-bg-hover']) {
+      const innerVsPrimary = contrastRatio(inner, parseColor(tokens[primaryToken]));
+      assert.ok(
+        innerVsPrimary >= 3.0,
+        `${mode} mode --focus-ring-inner vs ${primaryToken} must be >= 3.0:1, got ${innerVsPrimary.toFixed(2)}:1`
+      );
+    }
   }
 });
 
@@ -251,7 +261,12 @@ const NON_TEXT_CONTRAST_PAIRS = [
   { name: 'popup unchecked switch track on section card', fg: '--color-switch-track', bg: '--color-surface-section' },
   { name: 'popup checked switch track on section card', fg: '--color-switch-track-checked', bg: '--color-surface-section' },
   { name: 'popup switch thumb on unchecked switch track', fg: '--color-switch-thumb', bg: '--color-switch-track' },
-  { name: 'popup switch thumb on checked switch track', fg: '--color-switch-thumb', bg: '--color-switch-track-checked' }
+  { name: 'popup switch thumb on checked switch track', fg: '--color-switch-thumb', bg: '--color-switch-track-checked' },
+
+  // Onboarding primary buttons
+  { name: 'onboarding action-btn rest on accent glow over card bg', fg: '--color-primary-bg', bg: ['--color-surface-card', '--color-accent-glow'] },
+  { name: 'onboarding action-btn hover on accent glow over card bg', fg: '--color-primary-bg-hover', bg: ['--color-surface-card', '--color-accent-glow'] },
+  { name: 'onboarding lang-btn.active on card bg', fg: '--color-primary-bg', bg: '--color-surface-card' }
 ];
 
 const ACCENT_SWATCH_TOKENS = [
@@ -263,7 +278,7 @@ const ACCENT_SWATCH_TOKENS = [
 ];
 
 for (const mode of ['light', 'dark']) {
-  test(`WCAG 2.2 SC 1.4.11 (${mode} mode): popup non-text control, pill, and switch tokens meet >= 3.0:1`, () => {
+  test(`WCAG 2.2 SC 1.4.11 (${mode} mode): popup and onboarding non-text control, button, pill, and switch tokens meet >= 3.0:1`, () => {
     const tokens = themeTokens[mode];
     for (const pair of NON_TEXT_CONTRAST_PAIRS) {
       const fgVal = tokens[pair.fg];
