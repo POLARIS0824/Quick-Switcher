@@ -47,6 +47,8 @@ node --check background/main.js             # 检查此文件的语法，其他 
 node --test test/*.test.js                  # 单元测试（node:test，无框架）
 node scripts/benchmark.js                   # 对比性能基准（默认 886fe13 vs HEAD）
 node scripts/benchmark.js --base <ref1> --head <ref2> [--json] [--browser]
+# 覆盖：面板打开延迟、缩略图写入放大、宿主发现、getRecentTabs、switchToTab IPC、
+# 缩略图采集队列合并/删除批处理、开前 DOM 扫描、面板消息 frame 定向、favicon 批量 IPC
 ```
 
 目录结构：`shared/`（共享配置与快捷键解析核心）、`background/`（命令编排、会话协调器、分键存储、MRU tracker、截图管线）、`content/`（keyup 观察器、截图保护、面板）、`pages/`（设置页、切换器弹窗宿主、port 桥、引导页）、`assets/`（图标与占位图）、`scripts/`（对比性能基准脚本）、`test/`（单元测试）。
