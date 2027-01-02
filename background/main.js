@@ -2903,12 +2903,20 @@ function armTabSwitcherShortcutReleaseObservers(activeTab, shortcut, commandStar
   });
 }
 
-function focusWindowAndActivateTab(tabId, windowId, callback) {
+function focusWindowAndActivateTab(tabId, windowId, callback, options) {
+  const requestOptions = options && typeof options === 'object' ? options : null;
   const run = (resolvedWindowId) => {
-    RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chrome, {
+    const request = {
       tabId,
       windowId: typeof resolvedWindowId === 'number' ? resolvedWindowId : null
-    })
+    };
+    if (requestOptions && requestOptions.skipWindowFocus) {
+      request.skipWindowFocus = true;
+    }
+    if (requestOptions && requestOptions.includeTab) {
+      request.includeTab = true;
+    }
+    RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chrome, request)
       .then((result) => {
         if (typeof callback === 'function') {
           callback(result || { ok: false });
@@ -3994,22 +4002,38 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
         windowId: request.windowId,
         incognito: Boolean(senderTab && senderTab.incognito)
       });
+      const targetWindowId = typeof request.windowId === 'number' ? request.windowId : null;
+      const skipWindowFocus = Boolean(
+        senderTab &&
+        typeof senderTab.windowId === 'number' &&
+        typeof targetWindowId === 'number' &&
+        senderTab.windowId === targetWindowId &&
+        !isSwitcherPopupHostTab(senderTab)
+      );
       focusWindowAndActivateTab(
         request.tabId,
-        typeof request.windowId === 'number' ? request.windowId : null,
+        targetWindowId,
         (result) => {
+          const activatedTab = result && result.tab ? result.tab : null;
+          let response = { ok: false };
+          if (result && typeof result === 'object') {
+            const { tab: _omittedTab, ...rest } = result;
+            response = rest;
+          }
           appendDebugLog('switch', 'Switch result', {
             tabId: request.tabId,
-            ok: result && result.ok,
+            ok: response && response.ok,
             incognito: Boolean(senderTab && senderTab.incognito)
           });
-          console.info('QuickSwitcher: switchToTab', request.tabId, result);
+          console.info('QuickSwitcher: switchToTab', request.tabId, response);
           closeSwitcherPopupWindow(senderTab);
           flushDeferredHostClose(sender, request.deferredCloseId, request.tabId, 'none').then(() => {
-            sendResponse(result || { ok: false });
+            sendResponse(response);
           });
-          if (result && result.ok) {
-            if (chrome.tabs && typeof chrome.tabs.get === 'function') {
+          if (response && response.ok) {
+            if (activatedTab) {
+              recordRecentSwitcherTab(activatedTab);
+            } else if (chrome.tabs && typeof chrome.tabs.get === 'function') {
               chrome.tabs.get(request.tabId, (targetTab) => {
                 if (!chrome.runtime || !chrome.runtime.lastError) {
                   if (targetTab) {
@@ -4019,7 +4043,8 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
               });
             }
           }
-        }
+        },
+        { skipWindowFocus, includeTab: true }
       );
       return true;
     }

@@ -266,6 +266,60 @@ test('focusWindowAndActivateTab validates input and reports tab-update failures'
   assert.equal(failed.reason, 'no tab');
 });
 
+test('focusWindowAndActivateTab supports opt-in skipWindowFocus and includeTab without changing default return shape', async () => {
+  const calls = [];
+  const returnedTab = { id: 1, windowId: 2, active: true, url: 'https://example.com/target' };
+  const chromeApi = {
+    runtime: {},
+    windows: {
+      update: (windowId, options, done) => {
+        calls.push({ method: 'windows.update', windowId, options });
+        done({ id: windowId, focused: true });
+      }
+    },
+    tabs: {
+      update: (tabId, options, done) => {
+        calls.push({ method: 'tabs.update', tabId, options });
+        done(returnedTab);
+      }
+    }
+  };
+
+  const defaultResult = await RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chromeApi, { tabId: 1, windowId: 2 });
+  assert.deepEqual(defaultResult, { ok: true, tabId: 1, windowId: 2 });
+  assert.equal('tab' in defaultResult, false);
+  assert.deepEqual(calls.map((c) => c.method), ['windows.update', 'tabs.update']);
+
+  calls.length = 0;
+  const skipFocusResult = await RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chromeApi, {
+    tabId: 1,
+    windowId: 2,
+    skipWindowFocus: true
+  });
+  assert.deepEqual(skipFocusResult, { ok: true, tabId: 1, windowId: 2 });
+  assert.equal('tab' in skipFocusResult, false);
+  assert.deepEqual(calls.map((c) => c.method), ['tabs.update']);
+
+  calls.length = 0;
+  const includeTabResult = await RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chromeApi, {
+    tabId: 1,
+    windowId: 2,
+    includeTab: true
+  });
+  assert.deepEqual(includeTabResult, { ok: true, tabId: 1, windowId: 2, tab: returnedTab });
+  assert.deepEqual(calls.map((c) => c.method), ['windows.update', 'tabs.update']);
+
+  calls.length = 0;
+  const combinedResult = await RECENT_TAB_SWITCHER.focusWindowAndActivateTab(chromeApi, {
+    tabId: 1,
+    windowId: 2,
+    skipWindowFocus: true,
+    includeTab: true
+  });
+  assert.deepEqual(combinedResult, { ok: true, tabId: 1, windowId: 2, tab: returnedTab });
+  assert.deepEqual(calls.map((c) => c.method), ['tabs.update']);
+});
+
 test('pruneThumbnails skips array sorting when thumbnail count is within thumbnailLimit', () => {
   const tracker = createTracker({ thumbnailLimit: 3, thumbnailTtlMs: 6 * 60 * 60 * 1000 });
   const now = Date.now();
