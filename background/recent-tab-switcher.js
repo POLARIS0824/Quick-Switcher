@@ -716,11 +716,13 @@
     const api = chromeApi || {};
     const tabId = request && typeof request.tabId === 'number' ? request.tabId : null;
     const windowId = request && typeof request.windowId === 'number' ? request.windowId : null;
+    const skipWindowFocus = Boolean(request && request.skipWindowFocus);
+    const includeTab = Boolean(request && request.includeTab);
     if (typeof tabId !== 'number' || !api.tabs || typeof api.tabs.update !== 'function') {
       return { ok: false, reason: 'invalid-tab' };
     }
 
-    if (typeof windowId === 'number' && api.windows && typeof api.windows.update === 'function') {
+    if (!skipWindowFocus && typeof windowId === 'number' && api.windows && typeof api.windows.update === 'function') {
       await callChromeCallback((done) => {
         api.windows.update(windowId, { focused: true }, done);
       });
@@ -739,13 +741,17 @@
       };
     }
 
-    return {
+    const result = {
       ok: Boolean(tab),
       tabId,
       windowId: typeof windowId === 'number'
         ? windowId
         : (tab && typeof tab.windowId === 'number' ? tab.windowId : null)
     };
+    if (includeTab && tab) {
+      result.tab = tab;
+    }
+    return result;
   }
 
   return Object.freeze({
