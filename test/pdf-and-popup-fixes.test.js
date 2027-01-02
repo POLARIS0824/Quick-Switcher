@@ -36,6 +36,109 @@ test('panel reroutes PDF viewer documents to the popup host', () => {
   assert.equal(embedResult.reason, 'page-mime-handler');
 });
 
+function setupLiveCollectionPanelEnv({ embeds = [], objects = [], dialogs = [] } = {}) {
+  const env = setupPanelTestEnvironment();
+  const querySelectorCalls = [];
+  const originalQuerySelector = env.mockDoc.querySelector;
+  const originalCreateElement = env.mockDoc.createElement;
+  env.mockDoc.embeds = embeds;
+  env.mockDoc.getElementsByTagName = (tag) => {
+    const lower = String(tag || '').toLowerCase();
+    if (lower === 'embed') return embeds;
+    if (lower === 'object') return objects;
+    if (lower === 'dialog') return dialogs;
+    return [];
+  };
+  env.mockDoc.querySelector = (selector) => {
+    querySelectorCalls.push(selector);
+    return originalQuerySelector(selector);
+  };
+  env.mockDoc.createElement = (tag) => Object.assign(originalCreateElement(tag), {
+    showPopover() {}
+  });
+  return { ...env, querySelectorCalls };
+}
+
+test('live collection checks detect PDF embeds and objects without calling document.querySelector', () => {
+  const embedEl = { getAttribute: (name) => (name === 'type' ? 'APPLICATION/PDF' : null) };
+  const embedEnv = setupLiveCollectionPanelEnv({ embeds: [embedEl] });
+  const embedResult = embedEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'PDF', url: 'https://example.com/embed' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(embedResult.ok, false);
+  assert.equal(embedResult.reason, 'page-mime-handler');
+  assert.deepEqual(embedEnv.querySelectorCalls, []);
+
+  const objectEl = { type: 'application/pdf' };
+  const objectEnv = setupLiveCollectionPanelEnv({ objects: [objectEl] });
+  const objectResult = objectEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'PDF', url: 'https://example.com/object' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(objectResult.ok, false);
+  assert.equal(objectResult.reason, 'page-mime-handler');
+  assert.deepEqual(objectEnv.querySelectorCalls, []);
+
+  const nonPdfEmbed = { getAttribute: (name) => (name === 'type' ? 'application/x-shockwave-flash' : null) };
+  const nonPdfObject = { getAttribute: (name) => (name === 'type' ? 'image/svg+xml' : null) };
+  const htmlEnv = setupLiveCollectionPanelEnv({ embeds: [nonPdfEmbed], objects: [nonPdfObject] });
+  const htmlResult = htmlEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Page', url: 'https://example.com/page' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(htmlResult.ok, true);
+  assert.deepEqual(htmlEnv.querySelectorCalls, []);
+});
+
+test('live collection checks distinguish modal dialogs, non-modal dialogs, and shadow DOM modal dialogs without scanning document.querySelector', () => {
+  const modalDialog = { open: true, matches: (selector) => selector === ':modal' };
+  const modalEnv = setupLiveCollectionPanelEnv({ dialogs: [modalDialog] });
+  const modalResult = modalEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Page', url: 'https://example.com/modal' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(modalResult.ok, false);
+  assert.equal(modalResult.reason, 'page-top-layer-modal');
+  assert.deepEqual(modalEnv.querySelectorCalls, []);
+
+  const nonModalOpenDialog = { open: true, matches: () => false };
+  const closedDialog = { open: false, matches: () => true };
+  const nonModalEnv = setupLiveCollectionPanelEnv({ dialogs: [nonModalOpenDialog, closedDialog] });
+  const nonModalResult = nonModalEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Page', url: 'https://example.com/non-modal' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(nonModalResult.ok, true);
+  assert.deepEqual(nonModalEnv.querySelectorCalls, []);
+
+  const shadowQueryCalls = [];
+  const shadowModalEnv = setupLiveCollectionPanelEnv({ dialogs: [nonModalOpenDialog] });
+  const shadowHost = shadowModalEnv.mockDoc.createElement('div');
+  shadowHost.shadowRoot = {
+    activeElement: null,
+    querySelector: (selector) => {
+      shadowQueryCalls.push(selector);
+      return selector === 'dialog:modal' ? modalDialog : null;
+    }
+  };
+  shadowModalEnv.mockDoc.activeElement = shadowHost;
+  const shadowResult = shadowModalEnv.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+    tabs: [{ id: 1, title: 'Page', url: 'https://example.com/shadow-modal' }],
+    selectedIndex: 0,
+    shortcut: 'Alt+Q'
+  });
+  assert.equal(shadowResult.ok, false);
+  assert.equal(shadowResult.reason, 'page-top-layer-modal');
+  assert.deepEqual(shadowModalEnv.querySelectorCalls, []);
+  assert.deepEqual(shadowQueryCalls, ['dialog:modal']);
+});
+
 test('PDF tabs route straight to a focused popup without in-page injection attempts', async () => {
   const pdfTab = {
     id: 10,
