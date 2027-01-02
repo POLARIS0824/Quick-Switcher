@@ -266,7 +266,8 @@ test('[Critical 2.1] incognito skips popup creation, isolates cross-profile reus
         removedWindows.push(windowId);
         if (cb) cb();
       };
-      chrome.tabs.sendMessage = (_id, _req, cb) => {
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         cb({ ok: true, open: false });
       };
     }
@@ -315,7 +316,8 @@ test('[Critical 2.1] incognito skips popup creation, isolates cross-profile reus
           (query.active === undefined || tab.active === query.active)
         ));
       };
-      chrome.tabs.sendMessage = (_id, req, cb) => {
+      chrome.tabs.sendMessage = (_id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (req.action === 'openTabSwitcherFromCommand') {
           cb({ ok: false, reason: 'page-fullscreen' });
           return;
@@ -352,7 +354,10 @@ test('[Critical 2.1] incognito skips popup creation, isolates cross-profile reus
         removedFailedWindows.push(windowId);
         if (cb) cb();
       };
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: false, reason: 'popup-mount-failed' });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: false, reason: 'popup-mount-failed' });
+      };
       chrome.scripting.executeScript = (opts, cb) => {
         cb([{ result: opts.target.tabId === 11 ? { ok: true } : { ok: false, reason: 'popup-mount-failed' } }]);
       };

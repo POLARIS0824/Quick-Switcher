@@ -1090,7 +1090,7 @@ function sendTabSwitcherHostMessage(tab, payload, optionsArg) {
   }
   return new Promise((resolve) => {
     try {
-      chrome.tabs.sendMessage(tabId, payload, (response) => {
+      chrome.tabs.sendMessage(tabId, payload, { frameId: 0 }, (response) => {
         if (!(chrome.runtime && chrome.runtime.lastError)) {
           const normalized = normalizeResponse(response);
           if (normalized !== null) {
@@ -2529,7 +2529,7 @@ function advanceExistingTabSwitcherOnTab(tab, source, callback) {
     chrome.tabs.sendMessage(tab.id, {
       action: 'advanceOpenTabSwitcherFromCommand',
       offset: 1
-    }, (response) => {
+    }, { frameId: 0 }, (response) => {
       const hasLiveListener = !(chrome.runtime && chrome.runtime.lastError) &&
         Boolean(response && response.ok === true);
       if (hasLiveListener) {
@@ -3413,7 +3413,7 @@ function injectTabSwitcherOnTab(hostTab, items, context) {
       chrome.tabs.sendMessage(hostTab.id, {
         action: 'openTabSwitcherFromCommand',
         context: switcherContext
-      }, (response) => {
+      }, { frameId: 0 }, (response) => {
         const didOpen = !(chrome.runtime && chrome.runtime.lastError) &&
           response &&
           response.ok === true;

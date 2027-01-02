@@ -291,8 +291,11 @@ for (const fallback of [false, true]) test(`production capture ${fallback ? 'scr
   let injected = 0;
   let visibilityDuringCapture;
   const h = createBackgroundHarness({ tabs: [tab], configure(chrome) {
-    chrome.tabs.sendMessage = (id, request, cb) => cb(request.action === 'updateTabSwitcherThumbnail'
-      ? { ok: true } : fallback ? undefined : sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+    chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+      cb(request.action === 'updateTabSwitcherThumbnail'
+        ? { ok: true } : fallback ? undefined : sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+    };
     chrome.scripting.executeScript = (opts, cb) => {
       injected++;
       const source = '(' + opts.func.toString() + ')(...' + JSON.stringify(opts.args) + ')';

@@ -368,7 +368,8 @@ function loadBackgroundContext(repoDir, config = {}) {
         tabs.delete(id);
         schedule(0, () => { if (cb) cb(); });
       },
-      sendMessage: (tabId, request, cb) => {
+      sendMessage: (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         metrics.sendMessageCalls += 1;
         schedule(delays.tabsSendMessage || 0, () => {
           if (config.onSendMessage) {
@@ -575,15 +576,18 @@ async function measureIpcWaves(repoDir, tabCount, warm) {
       getZoom: (_id, cb) => enqueue(() => cb(1)),
       update: (id, values, cb) => { Object.assign(tabMap.get(id) || {}, values); if (cb) cb(tabMap.get(id)); },
       remove: (id, cb) => { tabMap.delete(id); if (cb) cb(); },
-      sendMessage: (_id, request, cb) => enqueue(() => {
-        if (!panelInjected || typeof page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_ !== 'function') {
-          chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
-          cb(undefined);
-          chrome.runtime.lastError = null;
-          return;
-        }
-        cb(page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
-      }),
+      sendMessage: (_id, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        return enqueue(() => {
+          if (!panelInjected || typeof page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_ !== 'function') {
+            chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+            cb(undefined);
+            chrome.runtime.lastError = null;
+            return;
+          }
+          cb(page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+        });
+      },
       captureVisibleTab: (_id, _opts, cb) => cb('data:image/jpeg;base64,TEST')
     },
     windows: {

@@ -80,14 +80,14 @@ test('service worker proxies _favicon/ and own extension icon into bounded cache
     fetch: mockFetch,
     configure(chrome) {
       const origSendMessage = chrome.tabs.sendMessage;
-      chrome.tabs.sendMessage = (tabId, payload, cb) => {
+      chrome.tabs.sendMessage = (tabId, payload, ...rest) => {
         if (payload && payload.action === 'updateTabSwitcherFavicons') {
           faviconMessages.push({ tabId, payload });
         }
         if (payload && payload.action === 'openTabSwitcherFromCommand') {
           openMessages.push({ tabId, payload });
         }
-        origSendMessage(tabId, payload, cb);
+        origSendMessage(tabId, payload, ...rest);
       };
     }
   });
@@ -170,7 +170,8 @@ function setupIntegratedFaviconHarness(tabs, fetchImpl, extraOptions = {}) {
     tabs,
     fetch: fetchImpl,
     configure(chrome) {
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         sentMessages.push({ tabId, request });
         const response = page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request);
         cb(response);
@@ -533,7 +534,8 @@ test('async favicon hydration falls back to executeScript when chrome.tabs.sendM
       arrayBuffer: async () => pngBytes.buffer
     }),
     configure(chrome) {
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (request && request.action === 'updateTabSwitcherFavicons') {
           chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
           cb(undefined);

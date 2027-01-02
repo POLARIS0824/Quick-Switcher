@@ -16,7 +16,8 @@ function setup() {
   const h = createBackgroundHarness({ tabs: [active,
     { ...active, id: 20, active: false, url: 'https://example.com/b', title: 'B' }],
   configure(chrome, clock) {
-    chrome.tabs.sendMessage = (_id, request, cb) => {
+    chrome.tabs.sendMessage = (_id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       const response = page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request);
       cb(response);
     };
@@ -130,7 +131,8 @@ function setupAsyncWaveHarness(options = {}) {
       chrome.tabs.getZoom = (tabId, cb) => {
         enqueueIpc(`tabs.getZoom(${tabId})`, () => cb(1.25));
       };
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         enqueueIpc(`tabs.sendMessage(${tabId}, ${request.action})`, () => {
           if (request.action === 'armTabSwitcherShortcutRelease' ||
               request.action === 'disarmTabSwitcherShortcutRelease') {
@@ -370,7 +372,8 @@ test('panel opening does not block on a slow 60ms allFrames key-observer injecti
       { ...active, id: 20, active: false, url: 'https://example.com/b', title: 'B' }
     ],
     configure(chrome, clock) {
-      chrome.tabs.sendMessage = (_tabId, request, cb) => {
+      chrome.tabs.sendMessage = (_tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (request.action === 'advanceOpenTabSwitcherFromCommand') {
           chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
           cb(undefined);
@@ -431,7 +434,8 @@ test('borrowed host tab after worker restart opens via openTabSwitcherFromComman
     tabs: [restrictedActive, hostTab],
     settings: { specialHostMode: 'borrow' },
     configure(chrome, clock) {
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (request.action === 'openTabSwitcherFromCommand') {
           openMessages.push(tabId);
           if (tabId === hostTab.id && hostHasLivePanelListener) {

@@ -100,7 +100,10 @@ test('[High #3 & #4] popup Port routing on empty URL, SW-restart discovery, dyin
         });
         cb({ id: 100, tabs: [popupTab] });
       };
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: false, reason: 'no-receiver' });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: false, reason: 'no-receiver' });
+      };
       chrome.scripting.executeScript = (opts, cb) => {
         hEmptyUrl.calls.injections.push(opts);
         cb([{ result: { ok: false, reason: 'no-receiver' } }]);
@@ -129,7 +132,10 @@ test('[High #3 & #4] popup Port routing on empty URL, SW-restart discovery, dyin
   const hRestart = createBackgroundHarness({
     tabs: [newTab, docTab, existingPopup],
     configure(chrome, helpers) {
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: false, reason: 'restricted' });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: false, reason: 'restricted' });
+      };
       chrome.scripting.executeScript = (_opts, cb) => cb([{ result: { ok: false, reason: 'restricted' } }]);
     }
   });
@@ -192,7 +198,8 @@ test('[High #3 & #4] popup Port routing on empty URL, SW-restart discovery, dyin
         }
         cb([{ result: { ok: true } }]);
       };
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (id === 10 && req.action === 'openTabSwitcherFromCommand') {
           normalTabOpened += 1;
           cb({ ok: true });
@@ -238,7 +245,10 @@ test('[High #3 & #4] popup Port routing on empty URL, SW-restart discovery, dyin
         ));
       };
       chrome.windows.remove = () => { dyingRemoveCalls += 1; };
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: false, reason: 'restricted' });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: false, reason: 'restricted' });
+      };
       chrome.scripting.executeScript = (_opts, cb) => cb([{ result: { ok: false, reason: 'restricted' } }]);
     }
   });
@@ -462,7 +472,10 @@ test('[High #5 & Medium #11] deferred host close respects closeReason and pendin
         chrome.windows.onFocusChanged.emit(winId);
         if (cb) cb({ id: winId });
       };
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: true });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: true });
+      };
     }
   });
   await hBorrow.flush();
@@ -481,7 +494,10 @@ test('[High #5 & Medium #11] deferred host close respects closeReason and pendin
     settings: { specialHostMode: 'borrow' },
     tabs: [restrictedOrigin, borrowedOtherWin, tab30],
     configure(chrome) {
-      chrome.tabs.sendMessage = (_id, _req, cb) => cb({ ok: true });
+      chrome.tabs.sendMessage = (_id, _req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb({ ok: true });
+      };
     }
   });
   await hBorrowDef.flush();

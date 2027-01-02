@@ -34,7 +34,8 @@ for (const transport of ['message', 'script']) for (const phase of ['acquire', '
         }
         inject(options, cb);
       };
-      chrome.tabs.sendMessage = (id, request, cb) => {
+      chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (id === a.id) {
           const visibility = request.action === 'setTabSwitcherCaptureVisibility';
           if (visibility && !request.hidden) releases.push(request.captureToken);
@@ -51,7 +52,11 @@ for (const transport of ['message', 'script']) for (const phase of ['acquire', '
             return;
           }
         }
-        send(id, request, cb);
+        if (typeof optionsOrCb === 'function') {
+          send(id, request, optionsOrCb);
+        } else {
+          send(id, request, optionsOrCb, maybeCb);
+        }
       };
     }});
     await h.flush();

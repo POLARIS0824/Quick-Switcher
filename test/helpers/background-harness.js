@@ -40,7 +40,12 @@ function createBackgroundHarness(options = {}) {
       get: (id, cb) => cb(tabs.get(id)),
       update: (id, values, cb) => { calls.activations.push(id); Object.assign(tabs.get(id) || {}, values); if (cb) cb(tabs.get(id)); },
       remove: (id, cb) => { tabs.delete(id); if (cb) cb(); },
-      sendMessage: (id, payload, cb) => cb({ ok: true, open: false, committed: false, expiresAt: now + 2000, hiddenExistingHost: false, captureWasActive: true }),
+      sendMessage: (id, payload, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        if (typeof cb === 'function') {
+          cb({ ok: true, open: false, committed: false, expiresAt: now + 2000, hiddenExistingHost: false, captureWasActive: true });
+        }
+      },
       captureVisibleTab: (id, opts, cb) => { calls.captures.push(id); cb('data:image/jpeg;base64,TEST'); }
     },
     windows: { WINDOW_ID_NONE: -1, onFocusChanged: event(), onRemoved: event(),

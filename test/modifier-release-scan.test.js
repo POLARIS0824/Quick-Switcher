@@ -107,7 +107,8 @@ for (const tabCount of [10, 50, 200]) {
           }
           origQuery(query, cb);
         };
-        chrome.tabs.sendMessage = (id, req, cb) => {
+        chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+          const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
           if (req.action === 'armTabSwitcherShortcutRelease') {
             armMessages.push({ tabId: id, bufferedOnly: req.bufferedOnly });
             const resp = id === 1 ? observer.receiveRuntimeMessage(req) : { ok: true };
@@ -184,7 +185,8 @@ for (const tabCount of [10, 50, 200]) {
             }
             origQuery(query, cb);
           };
-          chrome.tabs.sendMessage = (_id, req, cb) => {
+          chrome.tabs.sendMessage = (_id, req, optionsOrCb, maybeCb) => {
+            const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
             if (req.action === 'getOpenTabSwitcherState') {
               stateProbeCount += 1;
               cb({ ok: true, open: false });
@@ -250,7 +252,8 @@ for (const tabCount of [10, 50, 200]) {
           }
           origQuery(query, cb);
         };
-        chrome.tabs.sendMessage = (_id, req, cb) => {
+        chrome.tabs.sendMessage = (_id, req, optionsOrCb, maybeCb) => {
+          const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
           if (req.action === 'getOpenTabSwitcherState') {
             stateProbeCount += 1;
             cb({ ok: true, open: false });
@@ -318,7 +321,8 @@ test('rapid Alt+Q tap released before panel mounts still replays via bufferedOnl
     now: 10000,
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (req.action === 'openTabSwitcherFromCommand') {
           // User released Alt while panel was opening (before panel registered keyup)
           observer.advanceTime(15);
@@ -387,7 +391,8 @@ test('popup fallback on fullscreen page keeps activeTab live-armed (bufferedOnly
         });
         cb({ id: 100, tabs: [popupTab] });
       };
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (id === 1 && req.action === 'openTabSwitcherFromCommand') {
           cb({ ok: false, reason: 'page-fullscreen' });
           return;
@@ -476,7 +481,8 @@ test('borrowed-host fallback keeps bufferedOnly: false when activeTab differs fr
     settings: { specialHostMode: 'borrow' },
     tabs: [chromeTab, borrowedTab],
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (req.action === 'armTabSwitcherShortcutRelease') {
           armByTabId.set(id, req.bufferedOnly);
           cb({ ok: true });
@@ -521,7 +527,8 @@ test('service worker restart mid-session preserves findOpenTabSwitcherHostInWind
     now: 10000,
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (req.action === 'getOpenTabSwitcherState') {
           stateProbeCount += 1;
           cb({ ok: true, open: id === 3 });

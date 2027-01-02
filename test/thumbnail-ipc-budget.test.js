@@ -41,9 +41,9 @@ function createInstrumentedHarness(tabs, extraConfigure) {
         counts.tabsQuery += 1;
         return origQuery(query, cb);
       };
-      chrome.tabs.sendMessage = (id, payload, cb) => {
+      chrome.tabs.sendMessage = (id, payload, ...rest) => {
         counts.tabsSendMessage += 1;
-        return origSendMessage(id, payload, cb);
+        return origSendMessage(id, payload, ...rest);
       };
       chrome.scripting.executeScript = (options, cb) => {
         counts.executeScript += 1;
@@ -112,7 +112,8 @@ test('stale panelInjectedTabIds entry evicts on sendMessage failure and avoids f
       chrome.runtime.lastError = prevError;
       return result;
     };
-    chrome.tabs.sendMessage = (_id, _payload, cb) => {
+    chrome.tabs.sendMessage = (_id, _payload, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       counts.tabsSendMessage += 1;
       chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
       cb(undefined);

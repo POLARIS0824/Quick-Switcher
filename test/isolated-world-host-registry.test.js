@@ -213,7 +213,8 @@ test('findOpenTabSwitcherHostInWindow skips tab with decoy element and resolves 
   const h = createBackgroundHarness({
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         const targetPage = pagesByTabId.get(tabId);
         if (!targetPage) {
           chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
