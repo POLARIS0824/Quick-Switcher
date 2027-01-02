@@ -140,7 +140,8 @@ test('armTabSwitcherShortcutReleaseObserverOnTab records static observer success
   const sentMessages = [];
   const h = createBackgroundHarness({
     configure(chrome) {
-      chrome.tabs.sendMessage = (tabId, message, cb) => {
+      chrome.tabs.sendMessage = (tabId, message, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         sentMessages.push({ tabId, action: message.action });
         cb({ ok: true });
       };
@@ -166,7 +167,8 @@ test('armTabSwitcherShortcutReleaseObserverOnTab lazily injects KEY_OBSERVER_FIL
   const armAttempts = [];
   const h = createBackgroundHarness({
     configure(chrome, clock) {
-      chrome.tabs.sendMessage = (tabId, message, cb) => {
+      chrome.tabs.sendMessage = (tabId, message, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         armAttempts.push({ tabId, action: message.action, injected: observerInjected });
         if (!observerInjected) {
           chrome.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
@@ -210,7 +212,8 @@ test('armTabSwitcherShortcutReleaseObserverOnTab lazily injects KEY_OBSERVER_FIL
 test('armTabSwitcherShortcutReleaseObserverOnTab skips lazy injection for discarded, loading, restricted, and extension-page tabs', async () => {
   const h = createBackgroundHarness({
     configure(chrome) {
-      chrome.tabs.sendMessage = (_tabId, _message, cb) => {
+      chrome.tabs.sendMessage = (_tabId, _message, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         chrome.runtime.lastError = { message: 'Receiving end does not exist.' };
         cb(undefined);
         chrome.runtime.lastError = null;

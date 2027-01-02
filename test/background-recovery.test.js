@@ -40,7 +40,7 @@ test('a cold-start command cannot open the switcher after disabled settings fini
   const h = createBackgroundHarness({ tabs: [active, { ...active, id: 20, active: false }], configure(chrome) {
     chrome.storage.sync.get = (_keys, cb) => { load = cb; };
     const send = chrome.tabs.sendMessage;
-    chrome.tabs.sendMessage = (id, request, cb) => { messages.push(request.action); send(id, request, cb); };
+    chrome.tabs.sendMessage = (id, request, ...rest) => { messages.push(request.action); send(id, request, ...rest); };
   }});
   h.chrome.commands.onCommand.emit('show-tab-switcher');
   await h.flush();
@@ -64,7 +64,8 @@ test('default selection chooses another tab regardless of current position', () 
 test('open host resolves before a hanging candidate and ignores its late response', async () => {
   let late;
   const h = createBackgroundHarness({ tabs: [active, { ...active, id: 20, active: false }], configure(chrome) {
-    chrome.tabs.sendMessage = (id, request, cb) => {
+    chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       if (id === 10) late = cb;
       else cb({ ok: true, open: true });
     };
@@ -98,7 +99,8 @@ test('host discovery in a large window skips executeScript and bounds sendMessag
   const h = createBackgroundHarness({
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, request, cb) => {
+      chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (request.action === 'getOpenTabSwitcherState') {
           probedTabIds.push(id);
           if (id === 1) {
@@ -133,7 +135,8 @@ test('bounded host discovery continues past a hanging active tab without script 
   const h = createBackgroundHarness({
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, request, cb) => {
+      chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (request.action === 'getOpenTabSwitcherState') {
           probedTabIds.push(id);
           if (id === 1) {
@@ -221,7 +224,8 @@ test('expired capture is discarded, released, and cannot overwrite a newer resul
   const releases = [];
   const h = createBackgroundHarness({ tabs: [active], configure(chrome) {
     chrome.tabs.captureVisibleTab = (id, opts, cb) => { callback = cb; };
-    chrome.tabs.sendMessage = (id, request, cb) => {
+    chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       if (request.action === 'setTabSwitcherCaptureVisibility' && !request.hidden) releases.push(request.captureToken);
       cb({ ok: true, open: false, expiresAt: 12000, hiddenExistingHost: false, captureWasActive: true });
     };
@@ -268,7 +272,8 @@ test('capture failure always releases its document lease', async () => {
     chrome.tabs.captureVisibleTab = (id, opts, cb) => {
       chrome.runtime.lastError = { message: 'capture failed' }; cb(); chrome.runtime.lastError = null;
     };
-    chrome.tabs.sendMessage = (id, request, cb) => {
+    chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       if (request.action === 'setTabSwitcherCaptureVisibility' && !request.hidden) releases.push(request.captureToken);
       cb({ ok: true, open: false, expiresAt: 12000, hiddenExistingHost: true, captureWasActive: true });
     };

@@ -13,8 +13,10 @@ function setup() {
   const h = createBackgroundHarness({ tabs: [active,
     { ...active, id: 20, active: false, url: 'https://example.com/b' }],
     configure(chrome) {
-      chrome.tabs.sendMessage = (_id, request, cb) => cb(
-        page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+      chrome.tabs.sendMessage = (_id, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        cb(page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(request));
+      };
     }
   });
   page = setupPanelTestEnvironment((request, cb) => {

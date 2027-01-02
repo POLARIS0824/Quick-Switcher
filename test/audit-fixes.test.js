@@ -35,7 +35,8 @@ test('[P0-1] closing the active host tab defers tab removal until switch commit'
         list.forEach((id) => removedTabIds.push(id));
         origRemove(list[0], cb);
       };
-      chrome.tabs.sendMessage = (_id, req, cb) => {
+      chrome.tabs.sendMessage = (_id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         cb(page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_(req));
       };
     }
@@ -231,7 +232,8 @@ test('[P0-3] fullscreen fallback to popup preserves queued advances and early co
       chrome.scripting.executeScript = (opts, cb) => {
         cb([{ result: opts.target.tabId === 500 ? { ok: true } : { ok: false, reason: 'page-fullscreen' } }]);
       };
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (id === 10 && req.action === 'openTabSwitcherFromCommand') {
           cb({ ok: false, reason: 'page-fullscreen' });
           return;
@@ -313,7 +315,8 @@ test('[P1-1] arm is scoped only to active/host tab and disarmed on switch', asyn
   const h = createBackgroundHarness({
     tabs,
     configure(chrome) {
-      chrome.tabs.sendMessage = (id, req, cb) => {
+      chrome.tabs.sendMessage = (id, req, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         if (req.action === 'armTabSwitcherShortcutRelease') armedTabs.push(id);
         if (req.action === 'disarmTabSwitcherShortcutRelease') disarmedTabs.push(id);
         if (req.action === 'openTabSwitcherFromCommand') { cb({ ok: true }); return; }

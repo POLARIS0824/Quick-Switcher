@@ -17,7 +17,8 @@ test('A to B to A during capture discards B pixels instead of caching them for A
   const releases = [];
   const h = createBackgroundHarness({ tabs: [active, other], configure(chrome) {
     chrome.tabs.captureVisibleTab = (_windowId, _options, cb) => { completeCapture = cb; };
-    chrome.tabs.sendMessage = (_id, request, cb) => {
+    chrome.tabs.sendMessage = (_id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       if (request.action === 'setTabSwitcherCaptureVisibility' && !request.hidden) releases.push(request.captureToken);
       cb({ ok: true, open: false, expiresAt: 12000, hiddenExistingHost: false, captureWasActive: true });
     };
@@ -34,7 +35,10 @@ test('A to B to A during capture discards B pixels instead of caching them for A
   assert.equal(await pending, false);
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://a.example/")'), '');
   assert.equal(releases.length, 1);
-  h.chrome.tabs.sendMessage = (_id, _request, cb) => cb({ ok: true, skipped: true, reason: 'tab-switcher-open' });
+  h.chrome.tabs.sendMessage = (_id, _request, optionsOrCb, maybeCb) => {
+    const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+    cb({ ok: true, skipped: true, reason: 'tab-switcher-open' });
+  };
   await h.tick(1000);
   assert.equal(h.run('recentTabTracker.getThumbnail(10, "https://a.example/")'), '');
 });
@@ -42,7 +46,8 @@ test('A to B to A during capture discards B pixels instead of caching them for A
 test('A to B to A while acquiring the capture lease aborts before taking a screenshot', async () => {
   let h;
   h = createBackgroundHarness({ tabs: [active, other], configure(chrome) {
-    chrome.tabs.sendMessage = (_id, request, cb) => {
+    chrome.tabs.sendMessage = (_id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
       if (request.action === 'setTabSwitcherCaptureVisibility' && request.hidden) {
         activate(h, other);
         activate(h, active);

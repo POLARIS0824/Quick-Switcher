@@ -191,8 +191,11 @@ const { createBackgroundHarness } = require('./helpers/background-harness');
 test('production command routes an unfocused page to a popup', async () => {
   const tabs = [{ id: 10, windowId: 1, active: true, url: 'https://example.com/1' }, { id: 20, windowId: 1, url: 'https://example.com/2' }];
   const h = createBackgroundHarness({ tabs, configure(chrome) {
-    chrome.tabs.sendMessage = (id, request, cb) => cb(request.action === 'openTabSwitcherFromCommand'
-      ? { ok: false, reason: 'page-not-focused' } : { ok: true, advanced: false });
+    chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+      const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+      cb(request.action === 'openTabSwitcherFromCommand'
+        ? { ok: false, reason: 'page-not-focused' } : { ok: true, advanced: false });
+    };
     chrome.scripting.executeScript = (opts, cb) => cb([{ result: opts.target.tabId === 500 ? { ok: true } : { ok: false, reason: 'page-not-focused' } }]);
   }});
   await h.flush();

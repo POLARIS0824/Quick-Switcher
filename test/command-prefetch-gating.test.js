@@ -132,7 +132,8 @@ function createInstrumentedHarness(options = {}) {
         }
       };
 
-      chrome.tabs.sendMessage = (tabId, request, cb) => {
+      chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         ipcLog.push({ api: 'tabs.sendMessage', tabId, action: request && request.action });
         if (request && request.action === 'armTabSwitcherShortcutRelease') {
           cb({ ok: true });

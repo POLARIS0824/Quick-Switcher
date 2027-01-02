@@ -95,7 +95,8 @@ function createPopupScenario(t, { discovered = false, focusFailure, createFailur
         connectExtensionPagePort(replacementTab, handlePopup(replacementTab.id, replacement));
         callback({ id: replacementTab.windowId, tabs: [replacementTab] });
       };
-      chrome.tabs.sendMessage = (id, request, callback) => {
+      chrome.tabs.sendMessage = (id, request, optionsOrCb, maybeCb) => {
+        const callback = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
         callback((id === DESTINATION.id && borrowed.request(request)) || { ok: true });
       };
     }
@@ -208,7 +209,10 @@ for (const surface of ['modal dialog', 'shadow DOM modal dialog', 'non-modal pop
         DESTINATION
       ],
       configure(chrome) {
-        chrome.tabs.sendMessage = (_id, req, callback) => callback(page.request(req) || { ok: true });
+        chrome.tabs.sendMessage = (_id, req, optionsOrCb, maybeCb) => {
+          const callback = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+          callback(page.request(req) || { ok: true });
+        };
         chrome.scripting.executeScript = (options, callback) => {
           callback([{ result: options.args ? page.request({ action: OPEN, context: options.args[0] }) : null }]);
         };

@@ -298,12 +298,15 @@ test('a host close clicked before the open acknowledgement still takes effect', 
   });
   const sendMessage = worker.chrome.tabs.sendMessage;
   let acknowledgeOpen;
-  worker.chrome.tabs.sendMessage = (tabId, request, callback) => {
+  worker.chrome.tabs.sendMessage = (tabId, request, optionsOrCb, maybeCb) => {
+    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
     if (request.action === 'openTabSwitcherFromCommand') {
       page.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_(request.context);
       acknowledgeOpen = () => callback({ ok: true });
+    } else if (typeof optionsOrCb === 'function') {
+      sendMessage(tabId, request, optionsOrCb);
     } else {
-      sendMessage(tabId, request, callback);
+      sendMessage(tabId, request, optionsOrCb, maybeCb);
     }
   };
   await worker.flush();
