@@ -37,7 +37,10 @@
     let legacyMigrationWrite = null;
     const knownStoredThumbIds = new Set();
     const removedBeforeLoadTabIds = new Set();
+    const removedThumbBeforeLoadTabIds = new Set();
     const activeWriteRemovedSets = new Set();
+    const pendingRemoveThumbKeys = new Set();
+    let pendingRemoveFlushScheduled = false;
 
     function storageGetAll(storageArea) {
       return new Promise((resolve) => {
@@ -148,6 +151,11 @@
     }
 
     async function writeWithThumbnailRemovalCheck(storageArea, batch, candidateIds) {
+      if (pendingRemoveThumbKeys.size && candidateIds) {
+        candidateIds.forEach((id) => {
+          pendingRemoveThumbKeys.delete(THUMBNAIL_KEY_PREFIX + id);
+        });
+      }
       const removedDuringWrite = new Set();
       activeWriteRemovedSets.add(removedDuringWrite);
       let result;
@@ -522,28 +530,54 @@
       schedulePersistThumbnails();
     }
 
+    function flushPendingThumbnailRemovals() {
+      pendingRemoveFlushScheduled = false;
+      if (!pendingRemoveThumbKeys.size) {
+        return;
+      }
+      const keys = Array.from(pendingRemoveThumbKeys);
+      pendingRemoveThumbKeys.clear();
+      const storageArea = getStorageArea();
+      if (storageArea && typeof storageArea.remove === 'function') {
+        storageRemove(storageArea, keys).catch(() => {});
+      }
+    }
+
+    function scheduleThumbnailRemovalFlush() {
+      if (pendingRemoveFlushScheduled) {
+        return;
+      }
+      pendingRemoveFlushScheduled = true;
+      Promise.resolve().then(flushPendingThumbnailRemovals);
+    }
+
     function removeTabThumbnailFromStorage(tabId) {
       if (typeof tabId !== 'number') {
         return;
       }
-      knownStoredThumbIds.delete(tabId);
       activeWriteRemovedSets.forEach((set) => set.add(tabId));
-      const storageArea = getStorageArea();
-      if (storageArea && typeof storageArea.remove === 'function') {
-        storageRemove(storageArea, [THUMBNAIL_KEY_PREFIX + tabId]).catch(() => {});
+      if (!stateLoaded) {
+        removedThumbBeforeLoadTabIds.add(tabId);
+        return;
       }
+      if (!knownStoredThumbIds.delete(tabId)) {
+        return;
+      }
+      pendingRemoveThumbKeys.add(THUMBNAIL_KEY_PREFIX + tabId);
+      scheduleThumbnailRemovalFlush();
     }
 
     function onTabRemoved(tabId) {
       if (typeof tabId !== 'number') {
         return;
       }
-      removeTabThumbnailFromStorage(tabId);
       if (!stateLoaded) {
         removedBeforeLoadTabIds.add(tabId);
         dirtyStackBeforeLoad = true;
         ensureLoaded().catch(() => {});
+        return;
       }
+      removeTabThumbnailFromStorage(tabId);
     }
 
     function ensureLoaded() {
@@ -592,23 +626,35 @@
             const legacy = rawItems[LEGACY_STATE_KEY];
             legacyMigrationPending = Boolean(legacy && typeof legacy === 'object');
           }
-          if (removedBeforeLoadTabIds.size > 0) {
-            const orphanThumbKeys = [];
-            removedBeforeLoadTabIds.forEach((removedId) => {
-              if (typeof tracker.removeTab === 'function') {
-                tracker.removeTab(removedId);
-              }
-              knownStoredThumbIds.delete(removedId);
-              const thumbKey = THUMBNAIL_KEY_PREFIX + removedId;
-              if (rawItems && Object.prototype.hasOwnProperty.call(rawItems, thumbKey)) {
-                orphanThumbKeys.push(thumbKey);
-              }
-            });
-            removedBeforeLoadTabIds.clear();
-            if (orphanThumbKeys.length) {
-              storageRemove(storageArea, orphanThumbKeys).catch(() => {});
+          if (removedBeforeLoadTabIds.size > 0 || removedThumbBeforeLoadTabIds.size > 0) {
+            const orphanThumbKeySet = new Set();
+            if (removedBeforeLoadTabIds.size > 0) {
+              removedBeforeLoadTabIds.forEach((removedId) => {
+                if (typeof tracker.removeTab === 'function') {
+                  tracker.removeTab(removedId);
+                }
+                knownStoredThumbIds.delete(removedId);
+                const thumbKey = THUMBNAIL_KEY_PREFIX + removedId;
+                if (rawItems && Object.prototype.hasOwnProperty.call(rawItems, thumbKey)) {
+                  orphanThumbKeySet.add(thumbKey);
+                }
+              });
+              removedBeforeLoadTabIds.clear();
+              dirtyStackBeforeLoad = true;
             }
-            dirtyStackBeforeLoad = true;
+            if (removedThumbBeforeLoadTabIds.size > 0) {
+              removedThumbBeforeLoadTabIds.forEach((removedThumbId) => {
+                knownStoredThumbIds.delete(removedThumbId);
+                const thumbKey = THUMBNAIL_KEY_PREFIX + removedThumbId;
+                if (rawItems && Object.prototype.hasOwnProperty.call(rawItems, thumbKey)) {
+                  orphanThumbKeySet.add(thumbKey);
+                }
+              });
+              removedThumbBeforeLoadTabIds.clear();
+            }
+            if (orphanThumbKeySet.size > 0) {
+              storageRemove(storageArea, Array.from(orphanThumbKeySet)).catch(() => {});
+            }
           }
           stateLoaded = true;
           const needPersistStack = dirtyStackBeforeLoad || legacyMigrationPending;

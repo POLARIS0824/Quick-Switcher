@@ -655,7 +655,11 @@ test('[Medium #8, #9, #10, #12 & Low #13, #14] key-observer, storage races, thum
     configure(chrome) {
       const origGet = chrome.storage.session.get;
       chrome.storage.session.get = (keys, cb) => {
-        releaseColdGet = () => origGet(keys, cb);
+        if (keys === null && !releaseColdGet) {
+          releaseColdGet = () => origGet(keys, cb);
+          return;
+        }
+        origGet(keys, cb);
       };
     }
   });
