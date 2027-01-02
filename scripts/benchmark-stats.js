@@ -250,9 +250,232 @@ function buildComparisonMarkdown(report) {
   ));
   lines.push('');
 
-  // 5. Optional Real Chromium Extension Benchmark
+  // 5. switchToTab IPC cost
+  lines.push(`## 5. \`switchToTab\` IPC Cost (Realistic Simulated IPC Latencies)`);
+  lines.push('');
+  lines.push('_Simulated latencies: `tabs.update` 5ms, `windows.update` 5ms, `tabs.get` 4ms._');
+  lines.push('');
+  const switchRows = [];
+  for (const scenario of ['sameWindow', 'crossWindow']) {
+    const label = scenario === 'sameWindow'
+      ? 'Same-window in-page switch'
+      : 'Cross-window in-page switch';
+    const b = base.switchToTab[scenario];
+    const h = head.switchToTab[scenario];
+    switchRows.push([
+      label,
+      `${formatMs(b.latency.p50)} / ${formatMs(b.latency.p95)} / ${formatMs(b.latency.max)}`,
+      `${formatMs(h.latency.p50)} / ${formatMs(h.latency.p95)} / ${formatMs(h.latency.max)}`,
+      formatDeltaMs(b.latency.p50, h.latency.p50),
+      formatPctChange(b.latency.p50, h.latency.p50),
+      `${b.totalIpcCalls} (win ${b.windowsUpdateCalls}, tab ${b.tabsUpdateCalls}, get ${b.tabsGetCalls}) → ` +
+        `${h.totalIpcCalls} (win ${h.windowsUpdateCalls}, tab ${h.tabsUpdateCalls}, get ${h.tabsGetCalls})`
+    ]);
+  }
+  lines.push(renderMarkdownTable(
+    ['Scenario', `${meta.baseRef} P50 / P95 / Max`, `${meta.headRef} P50 / P95 / Max`, 'P50 Delta', 'P50 %', 'IPC calls (base → head)'],
+    switchRows
+  ));
+  lines.push('');
+
+  // 6. Thumbnail capture queue coalescing
+  const bQueue = base.thumbnailQueue;
+  const hQueue = head.thumbnailQueue;
+  lines.push(`## 6. Thumbnail Capture Queue Coalescing (Burst of ${hQueue.burstSize} Rapid Activations)`);
+  lines.push('');
+  const queueRows = [
+    [
+      '`tabs.get` calls',
+      String(bQueue.tabsGetCalls),
+      String(hQueue.tabsGetCalls),
+      formatDeltaInt(bQueue.tabsGetCalls, hQueue.tabsGetCalls),
+      formatPctChange(bQueue.tabsGetCalls, hQueue.tabsGetCalls)
+    ],
+    [
+      '`executeScript` capture-guard calls',
+      String(bQueue.executeScriptCalls),
+      String(hQueue.executeScriptCalls),
+      formatDeltaInt(bQueue.executeScriptCalls, hQueue.executeScriptCalls),
+      formatPctChange(bQueue.executeScriptCalls, hQueue.executeScriptCalls)
+    ],
+    [
+      '`captureVisibleTab` calls',
+      String(bQueue.captureVisibleTabCalls),
+      String(hQueue.captureVisibleTabCalls),
+      formatDeltaInt(bQueue.captureVisibleTabCalls, hQueue.captureVisibleTabCalls),
+      formatPctChange(bQueue.captureVisibleTabCalls, hQueue.captureVisibleTabCalls)
+    ],
+    [
+      'Wall-clock latency (P50 / P95 / Max)',
+      `${formatMs(bQueue.latency.p50)} / ${formatMs(bQueue.latency.p95)} / ${formatMs(bQueue.latency.max)}`,
+      `${formatMs(hQueue.latency.p50)} / ${formatMs(hQueue.latency.p95)} / ${formatMs(hQueue.latency.max)}`,
+      formatDeltaMs(bQueue.latency.p50, hQueue.latency.p50),
+      formatPctChange(bQueue.latency.p50, hQueue.latency.p50)
+    ]
+  ];
+  lines.push(renderMarkdownTable(
+    ['Metric', meta.baseRef, meta.headRef, 'Delta', '% Change'],
+    queueRows
+  ));
+  lines.push('');
+
+  // 7. Thumbnail removal batching
+  const bRemoval = base.thumbnailRemoval;
+  const hRemoval = head.thumbnailRemoval;
+  lines.push(`## 7. Thumbnail Removal Batching (Burst Close of ${hRemoval.burstSize} Tabs, ${hRemoval.storedCount} Stored)`);
+  lines.push('');
+  const keysPerCall = (entry) => (entry.removeCalls > 0 ? (entry.removeKeys / entry.removeCalls) : 0);
+  const removalRows = [
+    [
+      '`storage.session.remove` calls',
+      String(bRemoval.removeCalls),
+      String(hRemoval.removeCalls),
+      formatDeltaInt(bRemoval.removeCalls, hRemoval.removeCalls),
+      formatPctChange(bRemoval.removeCalls, hRemoval.removeCalls)
+    ],
+    [
+      'Keys removed per call',
+      keysPerCall(bRemoval).toFixed(1),
+      keysPerCall(hRemoval).toFixed(1),
+      formatDeltaInt(keysPerCall(bRemoval), keysPerCall(hRemoval)),
+      formatPctChange(keysPerCall(bRemoval), keysPerCall(hRemoval))
+    ],
+    [
+      'Total keys removed',
+      String(bRemoval.removeKeys),
+      String(hRemoval.removeKeys),
+      formatDeltaInt(bRemoval.removeKeys, hRemoval.removeKeys),
+      formatPctChange(bRemoval.removeKeys, hRemoval.removeKeys)
+    ]
+  ];
+  lines.push(renderMarkdownTable(
+    ['Metric', meta.baseRef, meta.headRef, 'Delta', '% Change'],
+    removalRows
+  ));
+  lines.push('');
+
+  // 8. Panel pre-open DOM scan
+  const bDom = base.panelPreOpen;
+  const hDom = head.panelPreOpen;
+  lines.push(`## 8. Panel Pre-Open DOM Scan (${hDom.nodeCount}-Node Synthetic Page)`);
+  lines.push('');
+  const domRows = [
+    [
+      'Pre-open `querySelector` scans',
+      String(bDom.selectorScans),
+      String(hDom.selectorScans),
+      formatDeltaInt(bDom.selectorScans, hDom.selectorScans),
+      formatPctChange(bDom.selectorScans, hDom.selectorScans)
+    ],
+    [
+      'Document nodes visited',
+      String(bDom.nodesVisited),
+      String(hDom.nodesVisited),
+      formatDeltaInt(bDom.nodesVisited, hDom.nodesVisited),
+      formatPctChange(bDom.nodesVisited, hDom.nodesVisited)
+    ],
+    [
+      'Toggle latency (P50 / P95 / Max)',
+      `${formatMs(bDom.latency.p50)} / ${formatMs(bDom.latency.p95)} / ${formatMs(bDom.latency.max)}`,
+      `${formatMs(hDom.latency.p50)} / ${formatMs(hDom.latency.p95)} / ${formatMs(hDom.latency.max)}`,
+      formatDeltaMs(bDom.latency.p50, hDom.latency.p50),
+      formatPctChange(bDom.latency.p50, hDom.latency.p50)
+    ]
+  ];
+  lines.push(renderMarkdownTable(
+    ['Metric', meta.baseRef, meta.headRef, 'Delta', '% Change'],
+    domRows
+  ));
+  lines.push('');
+
+  // 9. Frame-targeted messaging
+  const bFrame = base.frameTargeting;
+  const hFrame = head.frameTargeting;
+  lines.push(`## 9. Panel Message Frame Targeting (1 Top Frame + ${hFrame.simulatedFrames - 1} Subframes)`);
+  lines.push('');
+  const frameRows = [
+    [
+      '`tabs.sendMessage` calls',
+      String(bFrame.messagesSent),
+      String(hFrame.messagesSent),
+      formatDeltaInt(bFrame.messagesSent, hFrame.messagesSent),
+      formatPctChange(bFrame.messagesSent, hFrame.messagesSent)
+    ],
+    [
+      'Frame deliveries',
+      String(bFrame.frameDeliveries),
+      String(hFrame.frameDeliveries),
+      formatDeltaInt(bFrame.frameDeliveries, hFrame.frameDeliveries),
+      formatPctChange(bFrame.frameDeliveries, hFrame.frameDeliveries)
+    ],
+    [
+      'Explicit `frameId` targeted messages',
+      String(bFrame.targetedMessages),
+      String(hFrame.targetedMessages),
+      formatDeltaInt(bFrame.targetedMessages, hFrame.targetedMessages),
+      formatPctChange(bFrame.targetedMessages, hFrame.targetedMessages)
+    ],
+    [
+      'Broadcast (all-frame) messages',
+      String(bFrame.broadcastMessages),
+      String(hFrame.broadcastMessages),
+      formatDeltaInt(bFrame.broadcastMessages, hFrame.broadcastMessages),
+      formatPctChange(bFrame.broadcastMessages, hFrame.broadcastMessages)
+    ]
+  ];
+  lines.push(renderMarkdownTable(
+    ['Metric', meta.baseRef, meta.headRef, 'Delta', '% Change'],
+    frameRows
+  ));
+  lines.push('');
+
+  // 10. Favicon post-mount IPC batching
+  const bFav = base.faviconBatching;
+  const hFav = head.faviconBatching;
+  lines.push(`## 10. Favicon Post-Mount IPC Batching (${hFav.itemCount} Post-Mount Fetches)`);
+  lines.push('');
+  if (bFav.supported && hFav.supported) {
+    const faviconRows = [
+      [
+        'Favicon update messages',
+        String(bFav.messagesSent),
+        String(hFav.messagesSent),
+        formatDeltaInt(bFav.messagesSent, hFav.messagesSent),
+        formatPctChange(bFav.messagesSent, hFav.messagesSent)
+      ],
+      [
+        'Favicon updates delivered',
+        String(bFav.updatesDelivered),
+        String(hFav.updatesDelivered),
+        formatDeltaInt(bFav.updatesDelivered, hFav.updatesDelivered),
+        formatPctChange(bFav.updatesDelivered, hFav.updatesDelivered)
+      ],
+      [
+        'Updates per message',
+        (bFav.messagesSent ? (bFav.updatesDelivered / bFav.messagesSent).toFixed(1) : '0.0'),
+        (hFav.messagesSent ? (hFav.updatesDelivered / hFav.messagesSent).toFixed(1) : '0.0'),
+        formatDeltaInt(
+          bFav.messagesSent ? (bFav.updatesDelivered / bFav.messagesSent) : 0,
+          hFav.messagesSent ? (hFav.updatesDelivered / hFav.messagesSent) : 0
+        ),
+        formatPctChange(
+          bFav.messagesSent ? (bFav.updatesDelivered / bFav.messagesSent) : 0,
+          hFav.messagesSent ? (hFav.updatesDelivered / hFav.messagesSent) : 0
+        )
+      ]
+    ];
+    lines.push(renderMarkdownTable(
+      ['Metric', meta.baseRef, meta.headRef, 'Delta', '% Change'],
+      faviconRows
+    ));
+  } else {
+    lines.push('_Skipped: `createAsyncFaviconHydration` is not present in both refs._');
+  }
+  lines.push('');
+
+  // 11. Optional Real Chromium Extension Benchmark
   if (browser && browser.ran) {
-    lines.push(`## 5. Real Chromium Unpacked-Extension Panel-Open Latency`);
+    lines.push(`## 11. Real Chromium Unpacked-Extension Panel-Open Latency`);
     lines.push('');
     lines.push(`_Measured in headless Chromium (\`${browser.chromeVersion || browser.chromePath}\`) with ${browser.tabCount} real local HTTP tabs._`);
     lines.push('');
@@ -275,13 +498,13 @@ function buildComparisonMarkdown(report) {
     ));
     lines.push('');
   } else if (browser && browser.skippedReason) {
-    lines.push(`## 5. Real Chromium Unpacked-Extension Benchmark`);
+    lines.push(`## 11. Real Chromium Unpacked-Extension Benchmark`);
     lines.push('');
     lines.push(`_Skipped: ${browser.skippedReason}_`);
     lines.push('');
   }
 
-  // Takeaways
+  // Takeaways (derived from measured data; no hardcoded PR references)
   lines.push(`## Key Takeaways`);
   lines.push('');
   const warm100B = base.panelOpen.realistic.warm['100'].latency.p50;
@@ -292,35 +515,71 @@ function buildComparisonMarkdown(report) {
   const coldSlow100H = head.panelOpen.realistic.coldSlowFavicon['100'].latency.p50;
   const thumb50B = base.thumbnailWriteAmp['50'].totalBytes;
   const thumb50H = head.thumbnailWriteAmp['50'].totalBytes;
+  const bSw = base.switchToTab.sameWindow;
+  const hSw = head.switchToTab.sameWindow;
+  const bSwCross = base.switchToTab.crossWindow;
+  const hSwCross = head.switchToTab.crossWindow;
 
   lines.push(
-    `- **Warm panel open (100 tabs, realistic IPC)**: ${formatMs(warm100B)} → ${formatMs(warm100H)} ` +
-    `(${formatDeltaMs(warm100B, warm100H)}, ${formatPctChange(warm100B, warm100H)}). ` +
-    `PR #3's parallelized IPC waves and \`panelInjectedTabIds\` tracking reduce round-trips when favicons are cached.`
+    `- **Panel open (100 tabs, realistic IPC)**: Warm P50 ${formatMs(warm100B)} → ${formatMs(warm100H)} ` +
+    `(${formatDeltaMs(warm100B, warm100H)}, ${formatPctChange(warm100B, warm100H)}); ` +
+    `cold typical favicon ${formatMs(coldTyp100B)} → ${formatMs(coldTyp100H)} ` +
+    `(${formatDeltaMs(coldTyp100B, coldTyp100H)}, ${formatPctChange(coldTyp100B, coldTyp100H)}); ` +
+    `cold slow favicon ${formatMs(coldSlow100B)} → ${formatMs(coldSlow100H)} ` +
+    `(${formatDeltaMs(coldSlow100B, coldSlow100H)}, ${formatPctChange(coldSlow100B, coldSlow100H)}).`
   );
   lines.push(
-    `- **Cold panel open trade-off (100 tabs, realistic IPC)**: ` +
-    `Typical 40ms favicon fetch: ${formatMs(coldTyp100B)} → ${formatMs(coldTyp100H)} (${formatDeltaMs(coldTyp100B, coldTyp100H)}, ${formatPctChange(coldTyp100B, coldTyp100H)}); ` +
-    `slow 150ms favicon fetch: ${formatMs(coldSlow100B)} → ${formatMs(coldSlow100H)} (${formatDeltaMs(coldSlow100B, coldSlow100H)}, ${formatPctChange(coldSlow100B, coldSlow100H)}). ` +
-    `${coldSlow100H > coldSlow100B ? '**Regression**: ' : ''}PR #5's \`await resolveFaviconsForSwitcherItems(...)\` (120ms timeout) sits on the critical path before panel injection, offsetting or outweighing PR #3's IPC savings when favicons are uncached.`
+    `- **\`switchToTab\` IPC cost**: Same-window switch P50 ${formatMs(bSw.latency.p50)} → ${formatMs(hSw.latency.p50)} ` +
+    `(${formatDeltaMs(bSw.latency.p50, hSw.latency.p50)}, ${formatPctChange(bSw.latency.p50, hSw.latency.p50)}), ` +
+    `IPC calls ${bSw.totalIpcCalls} → ${hSw.totalIpcCalls} (windows.update ${bSw.windowsUpdateCalls} → ${hSw.windowsUpdateCalls}, ` +
+    `tabs.update ${bSw.tabsUpdateCalls} → ${hSw.tabsUpdateCalls}, tabs.get ${bSw.tabsGetCalls} → ${hSw.tabsGetCalls}); ` +
+    `cross-window P50 ${formatMs(bSwCross.latency.p50)} → ${formatMs(hSwCross.latency.p50)} ` +
+    `(${formatPctChange(bSwCross.latency.p50, hSwCross.latency.p50)}), IPC calls ${bSwCross.totalIpcCalls} → ${hSwCross.totalIpcCalls}.`
   );
+  lines.push(
+    `- **Thumbnail capture queue coalescing (${hQueue.burstSize}-activation burst)**: \`tabs.get\` calls ${bQueue.tabsGetCalls} → ${hQueue.tabsGetCalls} ` +
+    `(${formatPctChange(bQueue.tabsGetCalls, hQueue.tabsGetCalls)}), capture-guard \`executeScript\` calls ${bQueue.executeScriptCalls} → ${hQueue.executeScriptCalls}, ` +
+    `\`captureVisibleTab\` calls ${bQueue.captureVisibleTabCalls} → ${hQueue.captureVisibleTabCalls}, ` +
+    `wall-clock P50 ${formatMs(bQueue.latency.p50)} → ${formatMs(hQueue.latency.p50)} ` +
+    `(${formatDeltaMs(bQueue.latency.p50, hQueue.latency.p50)}, ${formatPctChange(bQueue.latency.p50, hQueue.latency.p50)}).`
+  );
+  lines.push(
+    `- **Thumbnail removal batching (${hRemoval.burstSize}-tab close burst, ${hRemoval.storedCount} stored)**: ` +
+    `\`storage.session.remove\` calls ${bRemoval.removeCalls} → ${hRemoval.removeCalls} ` +
+    `(${formatPctChange(bRemoval.removeCalls, hRemoval.removeCalls)}), total keys removed ${bRemoval.removeKeys} → ${hRemoval.removeKeys}.`
+  );
+  lines.push(
+    `- **Panel pre-open DOM scan (${hDom.nodeCount} synthetic nodes)**: pre-open \`querySelector\` scans ${bDom.selectorScans} → ${hDom.selectorScans}, ` +
+    `nodes visited ${bDom.nodesVisited} → ${hDom.nodesVisited} (${formatPctChange(bDom.nodesVisited, hDom.nodesVisited)}), ` +
+    `toggle P50 ${formatMs(bDom.latency.p50)} → ${formatMs(hDom.latency.p50)} ` +
+    `(${formatDeltaMs(bDom.latency.p50, hDom.latency.p50)}, ${formatPctChange(bDom.latency.p50, hDom.latency.p50)}).`
+  );
+  lines.push(
+    `- **Panel message frame targeting (${hFrame.simulatedFrames} frames)**: frame deliveries ${bFrame.frameDeliveries} → ${hFrame.frameDeliveries} ` +
+    `(${formatPctChange(bFrame.frameDeliveries, hFrame.frameDeliveries)}) across ${bFrame.messagesSent} → ${hFrame.messagesSent} \`tabs.sendMessage\` calls; ` +
+    `explicit \`frameId\` targeted messages ${bFrame.targetedMessages} → ${hFrame.targetedMessages}, broadcasts ${bFrame.broadcastMessages} → ${hFrame.broadcastMessages}.`
+  );
+  if (bFav.supported && hFav.supported) {
+    lines.push(
+      `- **Favicon post-mount IPC batching (${hFav.itemCount} updates)**: favicon update messages ${bFav.messagesSent} → ${hFav.messagesSent} ` +
+      `(${formatPctChange(bFav.messagesSent, hFav.messagesSent)}) while delivering ${hFav.updatesDelivered} updates.`
+    );
+  }
   lines.push(
     `- **Thumbnail storage write amplification (50-thumbnail cache)**: ${formatBytes(thumb50B)} → ${formatBytes(thumb50H)} ` +
-    `(${formatPctChange(thumb50B, thumb50H)}), keys written ${base.thumbnailWriteAmp['50'].keysWritten} → ${head.thumbnailWriteAmp['50'].keysWritten}. ` +
-    `PR #1's dirty-thumbnail tracking eliminates full-cache rewrites on single-thumbnail updates.`
+    `(${formatPctChange(thumb50B, thumb50H)}), keys written ${base.thumbnailWriteAmp['50'].keysWritten} → ${head.thumbnailWriteAmp['50'].keysWritten}.`
   );
   lines.push(
     `- **Fallback host discovery (50-tab window, restricted active tab)**: \`executeScript\` injections ${bDisc.executeScriptCalls} → ${hDisc.executeScriptCalls} ` +
-    `(${formatPctChange(bDisc.executeScriptCalls, hDisc.executeScriptCalls)}), wall-clock P50 ${formatMs(bDisc.latency.p50)} → ${formatMs(hDisc.latency.p50)} ` +
-    `(${formatDeltaMs(bDisc.latency.p50, hDisc.latency.p50)}, ${formatPctChange(bDisc.latency.p50, hDisc.latency.p50)}). ` +
-    `PR #2 eliminates all speculative script injections via message-only probing with concurrency=4 (note: when no host is open across 49 tabs, bounded concurrency serializes message batches across ~13 waves rather than firing all 49 in parallel).`
+    `(${formatPctChange(bDisc.executeScriptCalls, hDisc.executeScriptCalls)}), \`tabs.sendMessage\` calls ${bDisc.sendMessageCalls} → ${hDisc.sendMessageCalls}, ` +
+    `wall-clock P50 ${formatMs(bDisc.latency.p50)} → ${formatMs(hDisc.latency.p50)} ` +
+    `(${formatDeltaMs(bDisc.latency.p50, hDisc.latency.p50)}, ${formatPctChange(bDisc.latency.p50, hDisc.latency.p50)}).`
   );
   lines.push(
     `- **\`getRecentTabs()\` on 500 tabs**: Warm stack P50 ${formatMs(base.getRecentTabs.warmStack.p50)} → ${formatMs(head.getRecentTabs.warmStack.p50)} ` +
     `(${formatPctChange(base.getRecentTabs.warmStack.p50, head.getRecentTabs.warmStack.p50)}); ` +
     `cold stack P50 ${formatMs(base.getRecentTabs.coldStack.p50)} → ${formatMs(head.getRecentTabs.coldStack.p50)} ` +
-    `(${formatPctChange(base.getRecentTabs.coldStack.p50, head.getRecentTabs.coldStack.p50)}). ` +
-    `\`shouldIncludeTab()\` still constructs \`new URL()\` per tab on every call.`
+    `(${formatPctChange(base.getRecentTabs.coldStack.p50, head.getRecentTabs.coldStack.p50)}).`
   );
   if (browser && browser.ran) {
     lines.push(

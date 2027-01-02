@@ -120,6 +120,12 @@ async function runBenchmarkSuite(args) {
     workerOptions.zeroIterations = args.iterations;
     workerOptions.discoveryIterations = args.iterations;
     workerOptions.recentTabsIterations = Math.max(args.iterations * 10, 20);
+    workerOptions.switchToTabIterations = args.iterations;
+    workerOptions.thumbnailQueueIterations = args.iterations;
+    workerOptions.thumbnailRemovalIterations = Math.min(args.iterations, 3);
+    workerOptions.domScanIterations = args.iterations;
+    workerOptions.frameTargetingIterations = Math.min(args.iterations, 3);
+    workerOptions.faviconBatchIterations = Math.min(args.iterations, 3);
   }
 
   let baseDir = null;

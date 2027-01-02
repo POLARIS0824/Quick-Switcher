@@ -254,10 +254,22 @@ function loadBackgroundContext(repoDir, config = {}) {
   const metrics = {
     executeScriptCalls: 0,
     sendMessageCalls: 0,
-    fetchCalls: 0
+    fetchCalls: 0,
+    tabsGetCalls: 0,
+    tabsQueryCalls: 0,
+    tabsUpdateCalls: 0,
+    tabsRemoveCalls: 0,
+    windowsUpdateCalls: 0,
+    captureVisibleTabCalls: 0,
+    storageRemoveCalls: 0,
+    storageRemoveKeys: 0,
+    frameDeliveries: 0,
+    frameTargetedCalls: 0,
+    frameBroadcastCalls: 0
   };
 
   const delays = config.delays || {};
+  const simulatedFrames = Math.max(1, Number(config.simulatedFrames) || 1);
   const schedule = (ms, fn) => {
     if (ms && ms > 0) {
       setTimeout(fn, ms);
@@ -280,7 +292,10 @@ function loadBackgroundContext(repoDir, config = {}) {
         schedule(delays.storageSet || 0, () => { if (cb) cb(); });
       },
       remove: (key, cb) => {
-        (Array.isArray(key) ? key : [key]).forEach((k) => delete data[area][k]);
+        const keys = Array.isArray(key) ? key : [key];
+        metrics.storageRemoveCalls += 1;
+        metrics.storageRemoveKeys += keys.length;
+        keys.forEach((k) => delete data[area][k]);
         schedule(delays.storageRemove || 0, () => { if (cb) cb(); });
       }
     };
@@ -345,6 +360,7 @@ function loadBackgroundContext(repoDir, config = {}) {
       onUpdated: createEvent(),
       onRemoved: createEvent(),
       query: (query, cb) => {
+        metrics.tabsQueryCalls += 1;
         schedule(delays.tabsQuery || 0, () => {
           const result = [...tabs.values()].filter((tab) =>
             (query.windowId === undefined || tab.windowId === query.windowId) &&
@@ -355,25 +371,37 @@ function loadBackgroundContext(repoDir, config = {}) {
         });
       },
       get: (id, cb) => {
+        metrics.tabsGetCalls += 1;
         schedule(delays.tabsGet || 0, () => cb(tabs.get(id)));
       },
       getZoom: (id, cb) => {
         schedule(delays.tabsGetZoom || 0, () => cb(1));
       },
       update: (id, values, cb) => {
+        metrics.tabsUpdateCalls += 1;
         Object.assign(tabs.get(id) || {}, values);
-        schedule(0, () => { if (cb) cb(tabs.get(id)); });
+        schedule(delays.tabsUpdate || 0, () => { if (cb) cb(tabs.get(id)); });
       },
       remove: (id, cb) => {
+        metrics.tabsRemoveCalls += 1;
         tabs.delete(id);
-        schedule(0, () => { if (cb) cb(); });
+        schedule(delays.tabsRemove || 0, () => { if (cb) cb(); });
       },
       sendMessage: (tabId, request, optionsOrCb, maybeCb) => {
         const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+        const options = typeof optionsOrCb === 'object' && optionsOrCb ? optionsOrCb : null;
+        const targeted = Boolean(options && Number.isInteger(options.frameId));
         metrics.sendMessageCalls += 1;
+        if (targeted) {
+          metrics.frameTargetedCalls += 1;
+          metrics.frameDeliveries += 1;
+        } else {
+          metrics.frameBroadcastCalls += 1;
+          metrics.frameDeliveries += simulatedFrames;
+        }
         schedule(delays.tabsSendMessage || 0, () => {
           if (config.onSendMessage) {
-            config.onSendMessage(tabId, request, cb, chrome);
+            config.onSendMessage(tabId, request, cb, chrome, options);
             return;
           }
           if (!panelInjectedInActiveTab || !page || typeof page.sandbox.window._quickswitch_handleTabSwitcherHostMessage_2026_unique_ !== 'function') {
@@ -392,21 +420,34 @@ function loadBackgroundContext(repoDir, config = {}) {
         });
       },
       captureVisibleTab: (_winId, _opts, cb) => {
-        schedule(0, () => cb('data:image/jpeg;base64,TEST'));
+        metrics.captureVisibleTabCalls += 1;
+        schedule(delays.captureVisibleTab || 0, () => cb('data:image/jpeg;base64,VhCUlNXT1RDSA=='));
       }
     },
     windows: {
       WINDOW_ID_NONE: -1,
       onFocusChanged: createEvent(),
       onRemoved: createEvent(),
-      update: (id, _values, cb) => { if (cb) cb({ id }); },
+      update: (id, _values, cb) => {
+        metrics.windowsUpdateCalls += 1;
+        schedule(delays.windowsUpdate || 0, () => { if (cb) cb({ id }); });
+      },
       create: (_opts, cb) => { if (cb) cb({ id: 100, tabs: [] }); },
       remove: (_id, cb) => { if (cb) cb(); }
     }
   };
 
   const pngBytes = createFakeFaviconPngBytes();
-  const mockFetch = async () => {
+  const mockFetch = async (input) => {
+    const requestUrl = typeof input === 'string' ? input : (input && input.url) || '';
+    if (requestUrl.startsWith('data:')) {
+      return {
+        ok: true,
+        headers: { get: () => 'application/octet-stream' },
+        blob: async () => ({ type: 'image/jpeg' }),
+        arrayBuffer: async () => pngBytes.slice(0)
+      };
+    }
     metrics.fetchCalls += 1;
     const delay = delays.faviconFetch || 0;
     if (delay > 0) {
@@ -430,6 +471,28 @@ function loadBackgroundContext(repoDir, config = {}) {
     setTimeout,
     clearTimeout
   };
+  if (config.canvasMocks) {
+    vmGlobals.OffscreenCanvas = class BenchOffscreenCanvas {
+      constructor(width, height) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext() {
+        return {
+          imageSmoothingEnabled: true,
+          imageSmoothingQuality: 'high',
+          drawImage() {}
+        };
+      }
+      convertToBlob() {
+        return Promise.resolve({
+          type: 'image/webp',
+          arrayBuffer: async () => Uint8Array.from([1, 2, 3, 4]).buffer
+        });
+      }
+    };
+    vmGlobals.createImageBitmap = async () => ({ width: 1920, height: 1080, close() {} });
+  }
   const context = vm.createContext(vmGlobals);
   context.importScripts = (...urls) => {
     for (const url of urls) {
@@ -489,13 +552,32 @@ function loadBackgroundContext(repoDir, config = {}) {
     `);
   };
 
+  const deliverRuntimeMessage = (request, sender) => new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (response) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      resolve(response);
+    };
+    timer = setTimeout(() => finish(undefined), 2000);
+    chrome.runtime.onMessage.emit(request, sender || {}, finish);
+  });
+
   return {
     chrome,
     context,
+    tabs,
     page: () => page,
     run,
     writes,
     metrics,
+    deliverRuntimeMessage,
     waitForMount,
     closePanel,
     resetForCold,
@@ -938,6 +1020,478 @@ function benchGetRecentTabs(repoDir, options) {
   };
 }
 
+function waitForMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resetIpcMetrics(metrics) {
+  metrics.executeScriptCalls = 0;
+  metrics.sendMessageCalls = 0;
+  metrics.fetchCalls = 0;
+  metrics.tabsGetCalls = 0;
+  metrics.tabsQueryCalls = 0;
+  metrics.tabsUpdateCalls = 0;
+  metrics.tabsRemoveCalls = 0;
+  metrics.windowsUpdateCalls = 0;
+  metrics.captureVisibleTabCalls = 0;
+  metrics.storageRemoveCalls = 0;
+  metrics.storageRemoveKeys = 0;
+  metrics.frameDeliveries = 0;
+  metrics.frameTargetedCalls = 0;
+  metrics.frameBroadcastCalls = 0;
+}
+
+async function benchSwitchToTab(repoDir, options = {}) {
+  const iterations = options.switchToTabIterations || 7;
+  const delays = { tabsUpdate: 5, windowsUpdate: 5, tabsGet: 4 };
+  const measureScenario = async ({ targetTabId, targetWindowId, senderTab }) => {
+    const tabs = generateTabs(4);
+    tabs[0].windowId = 1;
+    tabs[0].active = true;
+    tabs[1].windowId = 1;
+    tabs[1].active = false;
+    tabs[2].windowId = 2;
+    tabs[2].active = true;
+    tabs[3].windowId = 2;
+    tabs[3].active = false;
+    const h = loadBackgroundContext(repoDir, { tabs, delays });
+    await waitForMs(15);
+    try {
+      await h.run('ensureTabSwitcherStateLoaded()');
+    } catch (error) {
+      // Older refs may not expose this helper; the switch path does not need it.
+    }
+    await waitForMs(5);
+
+    const samples = [];
+    let counts = null;
+    let responseOk = false;
+    for (let i = 0; i < iterations; i += 1) {
+      resetIpcMetrics(h.metrics);
+      const t0 = performance.now();
+      const response = await h.deliverRuntimeMessage(
+        { action: 'switchToTab', tabId: targetTabId, windowId: targetWindowId },
+        { tab: { ...senderTab } }
+      );
+      samples.push(performance.now() - t0);
+      responseOk = Boolean(response && response.ok);
+      counts = {
+        windowsUpdateCalls: h.metrics.windowsUpdateCalls,
+        tabsUpdateCalls: h.metrics.tabsUpdateCalls,
+        tabsGetCalls: h.metrics.tabsGetCalls,
+        totalIpcCalls: h.metrics.windowsUpdateCalls + h.metrics.tabsUpdateCalls + h.metrics.tabsGetCalls
+      };
+    }
+    return { latency: computeStats(samples), ...counts, responseOk };
+  };
+
+  const senderTab = {
+    id: 1,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'https://example.com/page-1',
+    title: 'Page 1',
+    incognito: false
+  };
+
+  return {
+    sameWindow: await measureScenario({ targetTabId: 2, targetWindowId: 1, senderTab }),
+    crossWindow: await measureScenario({ targetTabId: 3, targetWindowId: 2, senderTab })
+  };
+}
+
+async function benchThumbnailQueueCoalescing(repoDir, options = {}) {
+  const iterations = options.thumbnailQueueIterations || 5;
+  const burstSize = options.thumbnailBurstSize || 8;
+  const samples = [];
+  let counts = {
+    tabsGetCalls: 0,
+    executeScriptCalls: 0,
+    captureVisibleTabCalls: 0,
+    tabsQueryCalls: 0
+  };
+
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const tabs = Array.from({ length: burstSize }, (_, index) => ({
+      id: 100 + index,
+      windowId: 1,
+      active: index === burstSize - 1,
+      status: 'complete',
+      url: `https://example.com/thumb-burst-${index}`,
+      title: `Burst ${index}`,
+      incognito: false,
+      lastAccessed: Date.now() - index * 1000
+    }));
+    const h = loadBackgroundContext(repoDir, {
+      tabs,
+      canvasMocks: true,
+      delays: {
+        tabsGet: 2,
+        tabsQuery: 1,
+        executeScriptFunc: 2,
+        captureVisibleTab: 6
+      },
+      onExecuteScript(_options, cb) {
+        cb([{
+          result: {
+            ok: true,
+            expiresAt: Date.now() + 5000,
+            captureWasActive: true,
+            hiddenExistingHost: false
+          }
+        }]);
+      }
+    });
+    await waitForMs(12);
+    resetIpcMetrics(h.metrics);
+
+    const t0 = performance.now();
+    const pending = [];
+    for (let index = 0; index < burstSize; index += 1) {
+      const target = tabs[index];
+      for (const tab of h.tabs.values()) {
+        tab.active = tab.id === target.id;
+      }
+      const tabSnapshot = { ...target, active: true };
+      pending.push(h.run(
+        `captureSwitcherThumbnailForTab(${JSON.stringify(tabSnapshot)}, 'bench-burst')`
+      ));
+    }
+    await Promise.all(pending);
+    samples.push(performance.now() - t0);
+    counts = {
+      tabsGetCalls: h.metrics.tabsGetCalls,
+      executeScriptCalls: h.metrics.executeScriptCalls,
+      captureVisibleTabCalls: h.metrics.captureVisibleTabCalls,
+      tabsQueryCalls: h.metrics.tabsQueryCalls
+    };
+  }
+
+  return {
+    burstSize,
+    latency: computeStats(samples),
+    ...counts
+  };
+}
+
+async function benchThumbnailRemovalBatching(repoDir, options = {}) {
+  const iterations = options.thumbnailRemovalIterations || 3;
+  const storedCount = 20;
+  const burstSize = 24;
+  let counts = { removeCalls: 0, removeKeys: 0 };
+
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const now = Date.now();
+    const session = {};
+    for (let id = 1; id <= storedCount; id += 1) {
+      session[`thumb:${id}`] = {
+        tabId: id,
+        url: `https://example.com/removed-${id}`,
+        dataUrl: 'data:image/webp;base64,QUJD',
+        capturedAt: now - id * 1000,
+        updatedAt: now - id * 1000
+      };
+    }
+    const h = loadBackgroundContext(repoDir, {
+      tabs: generateTabs(burstSize),
+      session,
+      settings: { thumbnailLimit: 60 }
+    });
+    await waitForMs(10);
+    await h.run('sessionStateStorage.ensureLoaded()');
+    await waitForMs(10);
+    resetIpcMetrics(h.metrics);
+
+    for (let id = 1; id <= burstSize; id += 1) {
+      h.run(`sessionStateStorage.onTabRemoved(${id})`);
+    }
+    for (let i = 0; i < 30; i += 1) {
+      await Promise.resolve();
+    }
+    await waitForMs(0);
+    counts = {
+      removeCalls: h.metrics.storageRemoveCalls,
+      removeKeys: h.metrics.storageRemoveKeys
+    };
+  }
+
+  return {
+    storedCount,
+    burstSize,
+    ...counts
+  };
+}
+
+function createPreOpenPanelSandbox(repoDir, nodes) {
+  const rootEl = createMockElement('html');
+  const bodyEl = createMockElement('body');
+  rootEl.appendChild(bodyEl);
+  const scanSelectors = [];
+  let nodesVisited = 0;
+
+  const createEl = (tag) => {
+    const el = createMockElement(tag);
+    el.showPopover = () => {};
+    return el;
+  };
+
+  const windowListeners = new Map();
+  const mockWindow = {
+    focus() {},
+    location: { hostname: 'bench.example', href: 'https://bench.example/page' },
+    addEventListener(type, listener, useCapture) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push({ listener, useCapture });
+    },
+    removeEventListener(type, listener) {
+      const list = windowListeners.get(type);
+      if (list) {
+        const idx = list.findIndex((item) => item.listener === listener);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+    },
+    getComputedStyle() {
+      return { getPropertyValue: () => '', colorScheme: 'light' };
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout,
+    clearTimeout
+  };
+
+  const mockDoc = {
+    defaultView: mockWindow,
+    hasFocus: () => true,
+    fullscreenElement: null,
+    activeElement: null,
+    contentType: 'text/html',
+    embeds: [],
+    documentElement: rootEl,
+    body: bodyEl,
+    createElement: createEl,
+    getElementById: (id) => rootEl.children.find((child) => child.id === id) || null,
+    getElementsByTagName: () => [],
+    querySelector(selector) {
+      scanSelectors.push(selector);
+      const text = String(selector || '');
+      const wantsDialog = text.includes('dialog');
+      const wantsEmbed = text.includes('embed') || text.includes('object');
+      for (let i = 0; i < nodes.length; i += 1) {
+        nodesVisited += 1;
+        const node = nodes[i];
+        if (wantsDialog && node.tagName === 'DIALOG') return node;
+        if (wantsEmbed && (node.tagName === 'EMBED' || node.tagName === 'OBJECT')) return node;
+      }
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const mockChrome = {
+    runtime: {
+      id: 'bench-extension',
+      lastError: null,
+      sendMessage: (msg, cb) => { if (cb) cb({ ok: true }); }
+    }
+  };
+  const sandbox = {
+    window: mockWindow,
+    document: mockDoc,
+    chrome: mockChrome,
+    console: { info() {}, warn() {}, error() {}, log() {} },
+    URL,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Set,
+    Map,
+    Object
+  };
+  vm.createContext(sandbox);
+  const shortcutCode = fs.readFileSync(path.join(repoDir, 'shared/shortcut.js'), 'utf8');
+  const panelCode = fs.readFileSync(path.join(repoDir, 'content/panel.js'), 'utf8');
+  vm.runInContext(shortcutCode, sandbox, { filename: 'shared/shortcut.js' });
+  vm.runInContext(panelCode, sandbox, { filename: 'content/panel.js' });
+  return { sandbox, scanSelectors, getNodesVisited: () => nodesVisited };
+}
+
+function benchPanelPreOpenDomScan(repoDir, options = {}) {
+  const nodeCount = Math.max(1000, Number(options.domNodes) || 100000);
+  const iterations = options.domScanIterations || 9;
+  const nodes = Array.from({ length: nodeCount }, (_, index) => ({
+    tagName: index % 2 === 0 ? 'DIV' : 'SPAN',
+    id: '',
+    className: 'bench-node',
+    children: []
+  }));
+  const tabs = [
+    { id: 1, title: 'One', url: 'https://example.com/1' },
+    { id: 2, title: 'Two', url: 'https://example.com/2' }
+  ];
+  const context = {
+    tabs,
+    selectedIndex: 0,
+    shortcut: 'Alt+Q',
+    showCloseButton: true,
+    sessionId: 1,
+    uiLanguage: 'en'
+  };
+
+  const runOnce = () => {
+    const env = createPreOpenPanelSandbox(repoDir, nodes);
+    const t0 = performance.now();
+    const result = env.sandbox.window._quickswitch_toggleTabSwitcher_2026_unique_({
+      ...context,
+      tabs: tabs.map((tab) => ({ ...tab }))
+    });
+    const elapsed = performance.now() - t0;
+    return {
+      elapsed,
+      selectorScans: env.scanSelectors.length,
+      nodesVisited: env.getNodesVisited(),
+      ok: Boolean(result && result.ok)
+    };
+  };
+
+  runOnce();
+  const samples = [];
+  let selectorScans = 0;
+  let nodesVisited = 0;
+  let ok = false;
+  for (let i = 0; i < iterations; i += 1) {
+    const result = runOnce();
+    samples.push(result.elapsed);
+    selectorScans = result.selectorScans;
+    nodesVisited = result.nodesVisited;
+    ok = result.ok;
+  }
+
+  return {
+    nodeCount,
+    latency: computeStats(samples),
+    selectorScans,
+    nodesVisited,
+    ok
+  };
+}
+
+async function benchFrameTargetedMessaging(repoDir, options = {}) {
+  const iterations = options.frameTargetingIterations || 3;
+  const simulatedFrames = 5;
+  let counts = {
+    messagesSent: 0,
+    frameDeliveries: 0,
+    targetedMessages: 0,
+    broadcastMessages: 0
+  };
+
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const tabs = generateTabs(3);
+    for (const tab of tabs) {
+      tab.favIconUrl = 'data:image/png;base64,QUJD';
+    }
+    const h = loadBackgroundContext(repoDir, {
+      tabs,
+      simulatedFrames
+    });
+    await waitForMs(15);
+    resetIpcMetrics(h.metrics);
+
+    const mountPromise = h.waitForMount();
+    h.chrome.commands.onCommand.emit('show-tab-switcher');
+    await mountPromise;
+    await waitForMs(10);
+
+    counts = {
+      messagesSent: h.metrics.sendMessageCalls,
+      frameDeliveries: h.metrics.frameDeliveries,
+      targetedMessages: h.metrics.frameTargetedCalls,
+      broadcastMessages: h.metrics.frameBroadcastCalls
+    };
+    await h.closePanel();
+  }
+
+  return {
+    simulatedFrames,
+    ...counts
+  };
+}
+
+async function benchFaviconPostMountIpc(repoDir, options = {}) {
+  const iterations = options.faviconBatchIterations || 3;
+  const itemCount = 10;
+  const supported = await (async () => {
+    const tabs = generateTabs(2);
+    const h = loadBackgroundContext(repoDir, { tabs });
+    await waitForMs(10);
+    return Boolean(h.run("typeof createAsyncFaviconHydration === 'function'"));
+  })();
+  if (!supported) {
+    return {
+      supported: false,
+      itemCount,
+      messagesSent: 0,
+      updatesDelivered: 0,
+      batches: 0
+    };
+  }
+
+  let counts = { messagesSent: 0, updatesDelivered: 0, batches: 0 };
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const tabs = generateTabs(itemCount);
+    let updatesDelivered = 0;
+    let batches = 0;
+    const h = loadBackgroundContext(repoDir, {
+      tabs,
+      delays: { faviconFetch: 5 },
+      onSendMessage(_tabId, request, cb) {
+        if (request && request.action === 'updateTabSwitcherFavicons') {
+          batches += 1;
+          if (Array.isArray(request.updates)) {
+            updatesDelivered += request.updates.length;
+          }
+        }
+        cb({ ok: true });
+      }
+    });
+    await waitForMs(15);
+    const items = tabs.map((tab) => ({ id: tab.id, url: tab.url, title: tab.title }));
+    const tabList = tabs.map((tab) => ({ ...tab }));
+    h.run(`
+      panelInjectedTabIds.add(99);
+      activePanelSessionByHostTabId.set(99, 7);
+      globalThis.__benchHydration = createAsyncFaviconHydration(
+        ${JSON.stringify(items)},
+        ${JSON.stringify(tabList)},
+        false,
+        7
+      );
+      __benchHydration.attachHost({ id: 99, windowId: 1, incognito: false, url: 'https://example.com/host', active: true, status: 'complete' });
+    `);
+    await waitForMs(60);
+    counts = {
+      messagesSent: batches,
+      updatesDelivered,
+      batches
+    };
+  }
+
+  return {
+    supported: true,
+    itemCount,
+    ...counts
+  };
+}
+
 async function runWorkerBenchmarks(repoDir, options = {}) {
   const manifestPath = path.join(repoDir, 'manifest.json');
   const version = fs.existsSync(manifestPath)
@@ -948,13 +1502,25 @@ async function runWorkerBenchmarks(repoDir, options = {}) {
   const thumbnailWriteAmp = await benchThumbnailWriteAmplification(repoDir);
   const fallbackDiscovery = await benchFallbackHostDiscovery(repoDir, options);
   const getRecentTabs = benchGetRecentTabs(repoDir, options);
+  const switchToTab = await benchSwitchToTab(repoDir, options);
+  const thumbnailQueue = await benchThumbnailQueueCoalescing(repoDir, options);
+  const thumbnailRemoval = await benchThumbnailRemovalBatching(repoDir, options);
+  const panelPreOpen = benchPanelPreOpenDomScan(repoDir, options);
+  const frameTargeting = await benchFrameTargetedMessaging(repoDir, options);
+  const faviconBatching = await benchFaviconPostMountIpc(repoDir, options);
 
   return {
     version,
     panelOpen,
     thumbnailWriteAmp,
     fallbackDiscovery,
-    getRecentTabs
+    getRecentTabs,
+    switchToTab,
+    thumbnailQueue,
+    thumbnailRemoval,
+    panelPreOpen,
+    frameTargeting,
+    faviconBatching
   };
 }
 
@@ -980,5 +1546,11 @@ module.exports = {
   benchPanelOpen,
   benchThumbnailWriteAmplification,
   benchFallbackHostDiscovery,
-  benchGetRecentTabs
+  benchGetRecentTabs,
+  benchSwitchToTab,
+  benchThumbnailQueueCoalescing,
+  benchThumbnailRemovalBatching,
+  benchPanelPreOpenDomScan,
+  benchFrameTargetedMessaging,
+  benchFaviconPostMountIpc
 };
