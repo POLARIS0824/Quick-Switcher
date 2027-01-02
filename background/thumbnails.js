@@ -176,8 +176,15 @@
       : null;
 
     const thumbnailTimersByTabId = new Map();
+    const thumbnailTimersByWindowId = new Map();
     const thumbnailPriorityByTabId = new Map();
-    let thumbnailCaptureChain = Promise.resolve(false);
+    const pendingCaptureByWindowId = new Map();
+    const activeStage2EntriesByTabId = new Map();
+    const latestCommitSequenceByTabId = new Map();
+    let captureLockActive = false;
+    let drainScheduled = false;
+    let activeCaptureEntry = null;
+    let captureCommitSequence = 0;
     let lastCaptureAt = 0;
 
     function resolveTracker(tab) {
@@ -466,15 +473,69 @@
       });
     }
 
+    function clearScheduledTimerEntry(entry) {
+      if (!entry) {
+        return;
+      }
+      clearTimeout(entry.timer);
+      if (thumbnailTimersByTabId.get(entry.tabId) === entry) {
+        thumbnailTimersByTabId.delete(entry.tabId);
+      }
+      if (typeof entry.windowId === 'number' && thumbnailTimersByWindowId.get(entry.windowId) === entry) {
+        thumbnailTimersByWindowId.delete(entry.windowId);
+      }
+    }
+
     function clearScheduledSwitcherThumbnailCapture(tabId) {
       if (typeof tabId !== 'number') {
         return;
       }
-      const timer = thumbnailTimersByTabId.get(tabId);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        thumbnailTimersByTabId.delete(tabId);
+      const entry = thumbnailTimersByTabId.get(tabId);
+      if (entry) {
+        clearScheduledTimerEntry(entry);
       }
+    }
+
+    function cancelScheduledTimerForWindow(windowId, excludeTabId) {
+      if (typeof windowId !== 'number') {
+        return;
+      }
+      const entry = thumbnailTimersByWindowId.get(windowId);
+      if (!entry || (typeof excludeTabId === 'number' && entry.tabId === excludeTabId)) {
+        return;
+      }
+      clearScheduledTimerEntry(entry);
+      handleSwitcherThumbnailCaptureSkipped(entry.tab, 'tab-became-inactive', entry.reason);
+    }
+
+    function clearPendingSwitcherThumbnailCapture(tabId) {
+      if (typeof tabId !== 'number') {
+        return;
+      }
+      const timerEntry = thumbnailTimersByTabId.get(tabId);
+      if (timerEntry) {
+        clearScheduledTimerEntry(timerEntry);
+        handleSwitcherThumbnailCaptureSkipped(timerEntry.tab, 'capture-skipped', timerEntry.reason);
+      }
+      for (const [windowKey, entry] of pendingCaptureByWindowId.entries()) {
+        if (entry && entry.tabId === tabId) {
+          pendingCaptureByWindowId.delete(windowKey);
+          entry.cancelled = true;
+          handleSwitcherThumbnailCaptureSkipped(entry.tab, 'capture-skipped', entry.reason);
+          entry.resolve(false);
+        }
+      }
+      if (activeCaptureEntry && activeCaptureEntry.tabId === tabId) {
+        activeCaptureEntry.cancelled = true;
+      }
+      const stage2Entries = activeStage2EntriesByTabId.get(tabId);
+      if (stage2Entries) {
+        for (const entry of stage2Entries) {
+          entry.cancelled = true;
+        }
+        activeStage2EntriesByTabId.delete(tabId);
+      }
+      latestCommitSequenceByTabId.delete(tabId);
     }
 
     function shouldSkipSwitcherThumbnailCaptureForOpenSwitcher(tab, reason) {
@@ -537,15 +598,25 @@
       });
     }
 
+    function isGenerationStale(tabId, tabGeneration, windowId, windowGeneration) {
+      if (typeof tabId === 'number' && getTabCaptureGeneration(tabId) !== tabGeneration) {
+        return true;
+      }
+      if (typeof windowId === 'number' && getWindowCaptureGeneration(windowId) !== windowGeneration) {
+        return true;
+      }
+      return false;
+    }
+
     let captureSequence = 0;
-    async function captureSwitcherThumbnailNow(tab, reason) {
+    async function captureSwitcherThumbnailStage1(tab, reason, entry) {
       const tabId = tab && tab.id;
       let resolvedTab = tab;
       let captureToken = '';
       let expiresAt = 0;
       const fail = failure => {
         logSwitcherThumbnailCaptureFailure(resolvedTab || tab, failure, reason);
-        return false;
+        return { ok: false };
       };
       try {
         if (typeof tabId !== 'number') return fail('invalid-tab');
@@ -554,7 +625,7 @@
           resolvedTab = await new Promise(resolve => chromeApi.tabs.get(tabId, fresh =>
             resolve(chromeApi.runtime && chromeApi.runtime.lastError ? null : fresh)));
           if (!resolvedTab) {
-            return false;
+            return { ok: false };
           }
         }
         const failure = getSwitcherThumbnailCaptureFailureReason(resolvedTab);
@@ -604,18 +675,25 @@
         if (!release || release.ok !== true) return fail(release && release.reason || 'capture-guard-unavailable');
         if (release.captureWasActive !== true) return fail('capture-interrupted');
         if (!image.ok) return fail(image.reason);
-        const thumbnail = await prepareSwitcherThumbnailDataUrl(image.dataUrl);
         const fresh = await verifyCapturedTabStillActive(tabId, resolvedTab, windowId);
         if (Date.now() >= expiresAt) return fail('capture-guard-expired');
         if (!fresh || getResolvedTabUrl(fresh) !== url || fresh.status === 'loading' || captureChanged()) return fail('tab-changed-during-capture');
-        if (!thumbnail || !tracker || typeof tracker.setThumbnail !== 'function') return fail('empty-thumbnail-data');
-        const didSet = tracker.setThumbnail(tabId, thumbnail, Date.now(), { url });
-        if (!didSet) return fail('thumbnail-cache-rejected');
-        notifyPersistIfNonIncognito(fresh);
-        if (isSwitcherCommandCaptureReason(reason)) {
-          postTabSwitcherThumbnailUpdate(fresh, { tabId, url, thumbnail, thumbnailStatus: 'ok', thumbnailReason: '' }).catch(() => {});
-        }
-        return true;
+        if (entry && entry.cancelled) return { ok: false };
+        const commitSeq = ++captureCommitSequence;
+        latestCommitSequenceByTabId.set(tabId, commitSeq);
+        return {
+          ok: true,
+          tabId,
+          url,
+          reason,
+          tracker,
+          fresh,
+          resolvedTab,
+          rawDataUrl: image.dataUrl,
+          captureChanged,
+          commitSeq,
+          entry
+        };
       } catch (error) { return fail('capture-visible-tab-failed'); }
       finally {
         if (captureToken) {
@@ -627,16 +705,158 @@
       }
     }
 
+    async function finalizeSwitcherThumbnailCaptureStage2(capture) {
+      const { tabId, url, reason, tracker, fresh, resolvedTab, rawDataUrl, captureChanged, commitSeq, entry } = capture;
+      let stage2Set = activeStage2EntriesByTabId.get(tabId);
+      if (!stage2Set) {
+        stage2Set = new Set();
+        activeStage2EntriesByTabId.set(tabId, stage2Set);
+      }
+      if (entry) {
+        stage2Set.add(entry);
+      }
+      const fail = failure => {
+        logSwitcherThumbnailCaptureFailure(fresh || resolvedTab, failure, reason);
+        return false;
+      };
+      try {
+        const thumbnail = await prepareSwitcherThumbnailDataUrl(rawDataUrl);
+        if (entry && entry.cancelled) {
+          return false;
+        }
+        if (captureChanged() || latestCommitSequenceByTabId.get(tabId) !== commitSeq) {
+          return fail('tab-changed-during-capture');
+        }
+        if (!thumbnail || !tracker || typeof tracker.setThumbnail !== 'function') return fail('empty-thumbnail-data');
+        const didSet = tracker.setThumbnail(tabId, thumbnail, Date.now(), { url });
+        if (!didSet) return fail('thumbnail-cache-rejected');
+        notifyPersistIfNonIncognito(fresh);
+        if (isSwitcherCommandCaptureReason(reason)) {
+          postTabSwitcherThumbnailUpdate(fresh, { tabId, url, thumbnail, thumbnailStatus: 'ok', thumbnailReason: '' }).catch(() => {});
+        }
+        return true;
+      } catch (error) {
+        return fail('capture-visible-tab-failed');
+      } finally {
+        if (entry && stage2Set) {
+          stage2Set.delete(entry);
+          if (stage2Set.size === 0 && activeStage2EntriesByTabId.get(tabId) === stage2Set) {
+            activeStage2EntriesByTabId.delete(tabId);
+          }
+        }
+      }
+    }
+
+    function scheduleCaptureQueueDrain() {
+      if (captureLockActive || drainScheduled) {
+        return;
+      }
+      drainScheduled = true;
+      drainCaptureQueue();
+    }
+
+    async function drainCaptureQueue() {
+      drainScheduled = false;
+      if (captureLockActive) {
+        return;
+      }
+      while (pendingCaptureByWindowId.size > 0) {
+        const iterator = pendingCaptureByWindowId.entries().next();
+        if (iterator.done) {
+          break;
+        }
+        const [windowKey, entry] = iterator.value;
+        pendingCaptureByWindowId.delete(windowKey);
+
+        if (entry.cancelled) {
+          entry.resolve(false);
+          continue;
+        }
+        if (isGenerationStale(entry.tabId, entry.tabGeneration, entry.windowId, entry.windowGeneration)) {
+          handleSwitcherThumbnailCaptureSkipped(entry.tab, 'tab-changed-during-capture', entry.reason);
+          entry.resolve(false);
+          continue;
+        }
+
+        captureLockActive = true;
+        activeCaptureEntry = entry;
+        let stage1Result = null;
+        try {
+          await waitForSwitcherThumbnailCaptureSlot();
+          if (entry.cancelled) {
+            entry.resolve(false);
+            continue;
+          }
+          if (isGenerationStale(entry.tabId, entry.tabGeneration, entry.windowId, entry.windowGeneration)) {
+            handleSwitcherThumbnailCaptureSkipped(entry.tab, 'tab-changed-during-capture', entry.reason);
+            entry.resolve(false);
+            continue;
+          }
+          if (pendingCaptureByWindowId.has(windowKey)) {
+            const newer = pendingCaptureByWindowId.get(windowKey);
+            if (newer && newer.tabId !== entry.tabId) {
+              handleSwitcherThumbnailCaptureSkipped(entry.tab, 'tab-became-inactive', entry.reason);
+              entry.resolve(false);
+              continue;
+            }
+          }
+          stage1Result = await captureSwitcherThumbnailStage1(entry.tab, entry.reason, entry);
+        } catch (error) {
+          stage1Result = { ok: false };
+        } finally {
+          activeCaptureEntry = null;
+          captureLockActive = false;
+        }
+
+        if (!stage1Result || !stage1Result.ok) {
+          entry.resolve(false);
+        } else {
+          finalizeSwitcherThumbnailCaptureStage2(stage1Result).then(
+            (ok) => entry.resolve(Boolean(ok)),
+            () => entry.resolve(false)
+          );
+        }
+      }
+    }
+
     function captureSwitcherThumbnailForTab(tab, reason) {
-      clearScheduledSwitcherThumbnailCapture(tab && tab.id);
-      const queued = thumbnailCaptureChain.catch(() => false)
-        .then(() => waitForSwitcherThumbnailCaptureSlot())
-        .then(() => captureSwitcherThumbnailNow(tab, reason));
-      thumbnailCaptureChain = queued.catch(() => false);
-      return queued;
+      const tabId = tab && typeof tab.id === 'number' ? tab.id : null;
+      const windowId = tab && typeof tab.windowId === 'number' ? tab.windowId : null;
+      clearScheduledSwitcherThumbnailCapture(tabId);
+      if (typeof windowId === 'number') {
+        cancelScheduledTimerForWindow(windowId, tabId);
+      }
+      const windowKey = typeof windowId === 'number' ? windowId : Symbol('no-window');
+      const existing = pendingCaptureByWindowId.get(windowKey);
+      if (existing) {
+        pendingCaptureByWindowId.delete(windowKey);
+        existing.cancelled = true;
+        if (existing.tabId !== tabId) {
+          handleSwitcherThumbnailCaptureSkipped(existing.tab, 'tab-became-inactive', existing.reason);
+        }
+        existing.resolve(false);
+      }
+      return new Promise((resolve) => {
+        const entry = {
+          tab,
+          tabId,
+          windowId,
+          windowKey,
+          reason,
+          tabGeneration: typeof tabId === 'number' ? getTabCaptureGeneration(tabId) : 0,
+          windowGeneration: typeof windowId === 'number' ? getWindowCaptureGeneration(windowId) : 0,
+          cancelled: false,
+          resolve
+        };
+        pendingCaptureByWindowId.set(windowKey, entry);
+        scheduleCaptureQueueDrain();
+      });
     }
 
     function scheduleSwitcherThumbnailCapture(tab, reason) {
+      if (tab && typeof tab.windowId === 'number' && typeof tab.id === 'number') {
+        cancelScheduledTimerForWindow(tab.windowId, tab.id);
+      }
       if (!canCaptureSwitcherThumbnail(tab)) {
         logSwitcherThumbnailCaptureFailure(tab, getSwitcherThumbnailCaptureFailureReason(tab), reason);
         return;
@@ -654,22 +874,38 @@
         markSwitcherThumbnailStatus(tab, 'pending', requestReason, '');
       }
       const delay = hasPriority ? PRIORITY_CAPTURE_DELAY_MS : CAPTURE_DELAY_MS;
-      const request = {
+      const scheduledTab = {
+        id: tab.id,
+        windowId: tab.windowId,
+        url: tab.url,
+        pendingUrl: tab.pendingUrl,
+        incognito: Boolean(tab.incognito)
+      };
+      const entry = {
+        timer: null,
+        tab: scheduledTab,
         tabId: tab.id,
         windowId: tab.windowId,
-        incognito: Boolean(tab.incognito),
         reason: requestReason || '',
-        requestedAt: Date.now()
+        requestedAt: Date.now(),
+        tabGeneration: getTabCaptureGeneration(tab.id),
+        windowGeneration: getWindowCaptureGeneration(tab.windowId)
       };
-      const timer = setTimeout(() => {
-        thumbnailTimersByTabId.delete(tab.id);
-        enqueueSwitcherThumbnailCapture({
-          id: request.tabId,
-          windowId: request.windowId,
-          incognito: request.incognito
-        }, request.reason).catch(() => {});
+      entry.timer = setTimeout(() => {
+        if (thumbnailTimersByTabId.get(entry.tabId) === entry) {
+          thumbnailTimersByTabId.delete(entry.tabId);
+        }
+        if (thumbnailTimersByWindowId.get(entry.windowId) === entry) {
+          thumbnailTimersByWindowId.delete(entry.windowId);
+        }
+        if (isGenerationStale(entry.tabId, entry.tabGeneration, entry.windowId, entry.windowGeneration)) {
+          handleSwitcherThumbnailCaptureSkipped(entry.tab, 'tab-changed-during-capture', entry.reason);
+          return;
+        }
+        enqueueSwitcherThumbnailCapture(entry.tab, entry.reason).catch(() => {});
       }, delay);
-      thumbnailTimersByTabId.set(tab.id, timer);
+      thumbnailTimersByTabId.set(entry.tabId, entry);
+      thumbnailTimersByWindowId.set(entry.windowId, entry);
     }
 
     return Object.freeze({
@@ -677,6 +913,7 @@
       captureSwitcherThumbnailForTab,
       scheduleSwitcherThumbnailCapture,
       clearScheduledSwitcherThumbnailCapture,
+      clearPendingSwitcherThumbnailCapture,
       clearSwitcherThumbnailPriority,
       getSwitcherThumbnailStateForTab,
       getSwitcherThumbnailStateForPayload,
