@@ -1223,6 +1223,7 @@ const markSwitcherThumbnailPriorityForItems = thumbnailPipeline.markSwitcherThum
 const captureSwitcherThumbnailForTab = thumbnailPipeline.captureSwitcherThumbnailForTab;
 const scheduleSwitcherThumbnailCapture = thumbnailPipeline.scheduleSwitcherThumbnailCapture;
 const clearScheduledSwitcherThumbnailCapture = thumbnailPipeline.clearScheduledSwitcherThumbnailCapture;
+const clearPendingSwitcherThumbnailCapture = thumbnailPipeline.clearPendingSwitcherThumbnailCapture;
 const clearSwitcherThumbnailPriority = thumbnailPipeline.clearSwitcherThumbnailPriority;
 const getSwitcherThumbnailStateForPayload = thumbnailPipeline.getSwitcherThumbnailStateForPayload;
 const shouldPreCaptureActiveSwitcherThumbnailBeforePayload = thumbnailPipeline.shouldPreCaptureActiveSwitcherThumbnailBeforePayload;
@@ -4190,6 +4191,7 @@ if (chrome && chrome.tabs && chrome.tabs.onRemoved) {
     panelInjectedTabIds.delete(tabId);
     activePanelSessionByHostTabId.delete(tabId);
     tabCaptureGenerationByTabId.delete(tabId);
+    clearPendingSwitcherThumbnailCapture(tabId);
     keyObserverInFlightByTabId.delete(tabId);
     extensionPagePortWaitersByTabId.delete(tabId);
     sessionCoordinator.onTabRemoved(tabId);
