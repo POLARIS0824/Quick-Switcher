@@ -1158,11 +1158,43 @@ test('canonical favIconUrl deduplicates fetches and cache entries across 10 same
     'https://no-fav.test/path?q=1',
     'falls back to resolved page URL when favIconUrl is absent'
   );
+  const crossOriginTarget = getTarget({
+    id: 2,
+    url: 'https://cross.test/page',
+    favIconUrl: ' HTTPS://CDN.OTHER.TEST/icon.png '
+  });
   assert.equal(
-    getTarget({ id: 2, url: 'https://cross.test/page', favIconUrl: 'https://cdn.other.test/icon.png' }).cacheKey,
-    'https://cross.test/page',
-    'falls back to resolved page URL when favIconUrl is ineligible (cross-origin)'
+    crossOriginTarget.cacheKey,
+    'https://cdn.other.test/icon.png',
+    'uses normalized cross-origin HTTP(S) favIconUrl as cacheKey'
   );
+  assert.equal(
+    crossOriginTarget.fallbackFetchUrl,
+    '',
+    'keeps fallbackFetchUrl empty for cross-origin favIconUrl'
+  );
+  const credentialedTarget = getTarget({
+    id: 4,
+    url: 'https://cred.test/page',
+    favIconUrl: 'https://user:pass@cdn.other.test/icon.png'
+  });
+  assert.equal(
+    credentialedTarget.cacheKey,
+    'https://cred.test/page',
+    'falls back to resolved page URL when favIconUrl contains credentials'
+  );
+  assert.equal(credentialedTarget.fallbackFetchUrl, '', 'keeps fallbackFetchUrl empty for credentialed favIconUrl');
+  const nonHttpTarget = getTarget({
+    id: 5,
+    url: 'https://nonhttp.test/page',
+    favIconUrl: 'chrome://favicon/https://nonhttp.test/'
+  });
+  assert.equal(
+    nonHttpTarget.cacheKey,
+    'https://nonhttp.test/page',
+    'falls back to resolved page URL when favIconUrl is non-HTTP(S)'
+  );
+  assert.equal(nonHttpTarget.fallbackFetchUrl, '', 'keeps fallbackFetchUrl empty for non-HTTP(S) favIconUrl');
   assert.equal(
     getTarget({ id: 3, url: 'chrome-extension://test-extension/pages/onboarding.html' }).cacheKey,
     h2.run('OWN_EXTENSION_ICON_CACHE_KEY'),
@@ -1314,6 +1346,384 @@ test('tabs.onUpdated invalidates positive and negative caches appropriately for 
   const dataUrl = await h.run('resolveSwitcherTabFaviconDataUrl')(navTab, navTab.url);
   assert.match(dataUrl, /^data:image\/png;base64,/, 'navigation retries and hydrates immediately after negative cache invalidation');
   assert.equal(fetchCalls, 1);
+});
+
+for (const tabCount of [5, 10]) {
+  test(`cross-origin CDN favIconUrl deduplicates fetches, cache entries, and IPCs across ${tabCount} tabs and hits cache on new routes`, async () => {
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 42, 42, 42, 42]);
+    const cdnFavIconUrl = 'https://github.githubassets.com/favicons/favicon.svg';
+    let serviceFetches = 0;
+    let remoteFetches = 0;
+
+    const initialTabs = Array.from({ length: tabCount }, (_, i) => ({
+      id: 1000 + i,
+      windowId: 1,
+      active: i === 0,
+      status: 'complete',
+      url: `https://github.com/org/repo/pull/${i + 1}`,
+      favIconUrl: cdnFavIconUrl
+    }));
+
+    const { h, page, sentMessages, getCard } = setupIntegratedFaviconHarness(initialTabs, async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/_favicon/')) {
+        serviceFetches += 1;
+        return {
+          ok: true,
+          headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+          arrayBuffer: async () => pngBytes.buffer
+        };
+      }
+      remoteFetches += 1;
+      return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+    }, { settings: { panelTabCount: tabCount } });
+    await h.flush();
+
+    h.chrome.commands.onCommand.emit('show-tab-switcher');
+    await h.flush();
+    await h.flush();
+
+    const firstOpenFaviconIpcs = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons');
+    assert.equal(serviceFetches, 1, `first open executes 1 _favicon/ fetch for ${tabCount} shared CDN tabs`);
+    assert.equal(remoteFetches, 0, 'cross-origin CDN favIconUrl never triggers remote network fetches');
+    assert.equal(h.run('faviconDataUrlCache.size'), 1, 'stores exactly 1 cache entry for shared cross-origin CDN favIconUrl');
+    assert.ok(h.run('getCachedFaviconDataUrl')(cdnFavIconUrl), 'cache entry is keyed by normalized cross-origin favIconUrl');
+    assert.equal(firstOpenFaviconIpcs.length, 1, 'hydrates all shared CDN tabs in 1 batched IPC');
+    assert.equal(firstOpenFaviconIpcs[0].request.updates.length, tabCount, 'batched IPC includes all tab updates');
+    for (const tab of initialTabs) {
+      assert.match(
+        getCard(tab.id).querySelector('.x-tab-switcher-title-favicon').src,
+        /^data:image\/png;base64,/,
+        `tab ${tab.id} receives hydrated favicon on first open`
+      );
+    }
+
+    // Close panel and replace tab URLs with brand-new routes on the same CDN-backed site.
+    page.mockWindow.dispatchWindowEvent({
+      type: 'keydown',
+      key: 'Escape',
+      isTrusted: true,
+      preventDefault() {},
+      stopPropagation() {}
+    });
+    await h.flush();
+    await h.tick(200);
+    const messagesBeforeSecondOpen = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons').length;
+
+    initialTabs.forEach((tab, i) => {
+      const updated = {
+        ...tab,
+        url: `https://github.com/org/repo/issues/${i + 101}`,
+        favIconUrl: cdnFavIconUrl
+      };
+      h.tabs.set(tab.id, updated);
+    });
+
+    h.chrome.commands.onCommand.emit('show-tab-switcher');
+    await h.flush();
+    await h.flush();
+
+    const secondOpenFaviconIpcs = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons').length - messagesBeforeSecondOpen;
+    assert.equal(serviceFetches, 1, 'second open on new routes executes 0 additional _favicon/ fetches');
+    assert.equal(remoteFetches, 0, 'second open executes 0 remote fetches');
+    assert.equal(secondOpenFaviconIpcs, 0, 'second open sends 0 updateTabSwitcherFavicons IPCs (all cached immediately)');
+    for (const tab of initialTabs) {
+      assert.match(
+        getCard(tab.id).querySelector('.x-tab-switcher-title-favicon').src,
+        /^data:image\/png;base64,/,
+        `tab ${tab.id} renders cached favicon immediately on second open`
+      );
+    }
+  });
+}
+
+test('default globe from _favicon/ does not poison shared cross-origin favIconUrl cache key', async () => {
+  const defaultGlobeBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 99, 99, 99, 99]);
+  const realIconBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 7, 7, 7]);
+  const sharedCdnFavIconUrl = 'https://cdn.example.test/assets/favicon.png';
+  let remoteFetches = 0;
+  let serviceFetchesForSite = 0;
+
+  const h = createBackgroundHarness({
+    fetch: async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/_favicon/')) {
+        if (urlStr.includes('quickswitch-default-favicon-probe.invalid')) {
+          return {
+            ok: true,
+            headers: { get: () => null },
+            arrayBuffer: async () => defaultGlobeBytes.buffer
+          };
+        }
+        serviceFetchesForSite += 1;
+        const isIndexed = urlStr.includes(encodeURIComponent('https://app.example.test/indexed'));
+        return {
+          ok: true,
+          headers: { get: () => null },
+          arrayBuffer: async () => (isIndexed ? realIconBytes : defaultGlobeBytes).buffer
+        };
+      }
+      remoteFetches += 1;
+      return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+  });
+  await h.flush();
+
+  const unindexedTab = {
+    id: 1101,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'https://app.example.test/unindexed',
+    favIconUrl: sharedCdnFavIconUrl
+  };
+  const indexedTab = {
+    id: 1102,
+    windowId: 1,
+    active: false,
+    status: 'complete',
+    url: 'https://app.example.test/indexed',
+    favIconUrl: sharedCdnFavIconUrl
+  };
+  const anotherRouteTab = {
+    id: 1103,
+    windowId: 1,
+    active: false,
+    status: 'complete',
+    url: 'https://app.example.test/another-route',
+    favIconUrl: sharedCdnFavIconUrl
+  };
+
+  const defaultGlobeDataUrl = `data:image/png;base64,${Buffer.from(defaultGlobeBytes).toString('base64')}`;
+  const realIconDataUrl = `data:image/png;base64,${Buffer.from(realIconBytes).toString('base64')}`;
+
+  // 1. Unindexed tab receives default globe from _favicon/, does not remote-fetch, and must not poison cache.
+  const firstResult = await h.run('resolveSwitcherTabFaviconDataUrl')(unindexedTab, unindexedTab.url);
+  assert.equal(firstResult, defaultGlobeDataUrl, 'unindexed tab still receives local _favicon/ response');
+  assert.equal(remoteFetches, 0, 'cross-origin favIconUrl never triggers remote fallback fetch');
+  assert.equal(h.run('getCachedFaviconDataUrl')(sharedCdnFavIconUrl), '', 'default globe must not be cached under shared cross-origin key');
+  assert.equal(h.run('hasFreshNegativeFaviconCacheEntry')(sharedCdnFavIconUrl), false, 'default globe must not negative-cache shared cross-origin key');
+
+  // 2. Indexed tab sharing the same cross-origin favIconUrl fetches the real icon and populates the shared cache key.
+  const secondResult = await h.run('resolveSwitcherTabFaviconDataUrl')(indexedTab, indexedTab.url);
+  assert.equal(secondResult, realIconDataUrl, 'indexed tab resolves real icon without being blocked by default globe');
+  assert.equal(h.run('getCachedFaviconDataUrl')(sharedCdnFavIconUrl), realIconDataUrl, 'real icon is cached under shared cross-origin key');
+  assert.equal(serviceFetchesForSite, 2);
+
+  // 3. Subsequent route sharing the same cross-origin favIconUrl hits positive cache with zero fetches.
+  const thirdResult = await h.run('resolveSwitcherTabFaviconDataUrl')(anotherRouteTab, anotherRouteTab.url);
+  assert.equal(thirdResult, realIconDataUrl, 'subsequent route hits cached real icon immediately');
+  assert.equal(serviceFetchesForSite, 2, 'cached real icon avoids any additional _favicon/ fetch');
+  assert.equal(remoteFetches, 0, 'no remote fetches across all three tabs');
+});
+
+for (const tabCount of [5, 10]) {
+  test(`post-mount async hydration batches distinct-site favicon updates into 1 IPC across ${tabCount} tabs`, async () => {
+    const pendingFetches = [];
+    const tabs = Array.from({ length: tabCount }, (_, i) => ({
+      id: 1200 + i,
+      windowId: 1,
+      active: i === 0,
+      status: 'complete',
+      url: `https://site-${i}.test/page`,
+      favIconUrl: `https://cdn-${i}.other.test/favicon.png`
+    }));
+
+    const { h, sentMessages, getCard } = setupIntegratedFaviconHarness(tabs, (url) => new Promise((resolve) => {
+      pendingFetches.push({ url: String(url), resolve });
+    }), { settings: { panelTabCount: tabCount } });
+    await h.flush();
+
+    h.chrome.commands.onCommand.emit('show-tab-switcher');
+    await h.flush();
+
+    assert.equal(pendingFetches.length, tabCount, `all ${tabCount} distinct sites start in-flight fetches`);
+    assert.equal(
+      sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons').length,
+      0,
+      'no favicon IPC sent before fetches resolve'
+    );
+
+    // Resolve all distinct-site fetches after host mount.
+    pendingFetches.forEach((entry, i) => {
+      const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, i + 1, i + 2, i + 3, i + 4]);
+      entry.resolve({
+        ok: true,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+        arrayBuffer: async () => pngBytes.buffer
+      });
+    });
+    await h.flush();
+    await h.flush();
+
+    const faviconIpcs = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons');
+    assert.equal(faviconIpcs.length, 1, `all ${tabCount} distinct-site updates coalesce into 1 batched IPC`);
+    assert.equal(faviconIpcs[0].request.updates.length, tabCount, `batched IPC carries all ${tabCount} updates`);
+    for (const tab of tabs) {
+      assert.match(
+        getCard(tab.id).querySelector('.x-tab-switcher-title-favicon').src,
+        /^data:image\/png;base64,/,
+        `tab ${tab.id} card is hydrated from batched IPC`
+      );
+    }
+  });
+}
+
+test('post-mount batch window flushes ready updates after 16ms while slow fetch is still pending, and cancel() clears timer with 0 IPCs', async () => {
+  const pendingFetches = [];
+  const tabs = [
+    { id: 1301, windowId: 1, active: true, status: 'complete', url: 'https://fast-a.test/page' },
+    { id: 1302, windowId: 1, active: false, status: 'complete', url: 'https://fast-b.test/page' },
+    { id: 1303, windowId: 1, active: false, status: 'complete', url: 'https://slow-c.test/page' }
+  ];
+
+  const { h, sentMessages, getCard } = setupIntegratedFaviconHarness(tabs, (url) => new Promise((resolve) => {
+    pendingFetches.push({ url: String(url), resolve });
+  }), { settings: { panelTabCount: 5 } });
+  await h.flush();
+
+  h.chrome.commands.onCommand.emit('show-tab-switcher');
+  await h.flush();
+
+  const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+  const fastEntries = pendingFetches.filter((p) => !p.url.includes('slow-c.test'));
+  const slowEntry = pendingFetches.find((p) => p.url.includes('slow-c.test'));
+
+  // Resolve the 2 fast targets while slow-c stays pending.
+  fastEntries.forEach((entry) => entry.resolve({
+    ok: true,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+    arrayBuffer: async () => pngBytes.buffer
+  }));
+  await h.flush();
+
+  // Before the 16ms batch window elapses, no IPC has fired yet because slow-c is still in-flight.
+  assert.equal(
+    sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons').length,
+    0,
+    'ready updates wait for the short batch window while another target is still in-flight'
+  );
+
+  // Advancing 16ms flushes both fast targets in 1 batched IPC without waiting for slow-c.
+  await h.tick(16);
+  let faviconIpcs = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons');
+  assert.equal(faviconIpcs.length, 1, '16ms batch window flushes ready updates in 1 batched IPC');
+  assert.equal(faviconIpcs[0].request.updates.length, 2, 'batched IPC contains both fast updates');
+  assert.match(getCard(1301).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/);
+  assert.match(getCard(1302).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/);
+  assert.match(getCard(1303).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/svg\+xml,/);
+
+  // When slow-c finally settles, remainingTargets hits 0 and flushes immediately.
+  slowEntry.resolve({
+    ok: true,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+    arrayBuffer: async () => pngBytes.buffer
+  });
+  await h.flush();
+  faviconIpcs = sentMessages.filter((m) => m.request && m.request.action === 'updateTabSwitcherFavicons');
+  assert.equal(faviconIpcs.length, 2, 'slow target flushes immediately upon settling as final target');
+  assert.equal(faviconIpcs[1].request.updates.length, 1);
+  assert.match(getCard(1303).querySelector('.x-tab-switcher-title-favicon').src, /^data:image\/png;base64,/);
+
+  // Now verify cancel() clears any pending flush timer and emits 0 IPCs with no leaked timers.
+  const cancelPending = [];
+  const cancelIpcs = [];
+  const hCancel = createBackgroundHarness({
+    tabs: [
+      { id: 1401, windowId: 1, active: true, status: 'complete', url: 'https://cancel-a.test/page' },
+      { id: 1402, windowId: 1, active: false, status: 'complete', url: 'https://cancel-b.test/page' }
+    ],
+    fetch: (url) => new Promise((resolve) => {
+      cancelPending.push({ url: String(url), resolve });
+    }),
+    configure(chrome) {
+      const origSendMessage = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = (tabId, payload, cb) => {
+        if (payload && payload.action === 'updateTabSwitcherFavicons') {
+          cancelIpcs.push({ tabId, payload });
+        }
+        origSendMessage(tabId, payload, cb);
+      };
+    }
+  });
+  await hCancel.flush();
+
+  const cancelTabs = Array.from(hCancel.tabs.values());
+  const cancelItems = hCancel.run('getRecentTabsForSwitcher')(cancelTabs, 1401, false);
+  const sessionId = 4242;
+  hCancel.run(`activePanelSessionByHostTabId.set(1401, ${sessionId})`);
+  const hydration = hCancel.run('createAsyncFaviconHydration')(cancelItems, cancelTabs, false, sessionId);
+  assert.ok(hydration, 'hydration handle created');
+  hydration.attachHost(cancelTabs[0]);
+
+  const timersBeforeResolve = hCancel.timers.size;
+  // Resolve first target only so the 16ms batch timer is scheduled.
+  cancelPending[0].resolve({
+    ok: true,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+    arrayBuffer: async () => pngBytes.buffer
+  });
+  await hCancel.flush();
+  assert.equal(hCancel.timers.size, timersBeforeResolve + 1, 'scheduled flush timer is active before cancel()');
+  assert.equal(cancelIpcs.length, 0, 'no IPC sent before scheduled flush');
+
+  // Cancel before the 16ms timer fires.
+  hydration.cancel();
+  assert.equal(hCancel.timers.size, timersBeforeResolve, 'cancel() clears the pending flush timer immediately');
+
+  // Resolve the remaining target and advance past the batch window: still 0 IPCs and no leaked timers.
+  cancelPending[1].resolve({
+    ok: true,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+    arrayBuffer: async () => pngBytes.buffer
+  });
+  await hCancel.tick(50);
+  assert.equal(cancelIpcs.length, 0, 'cancelled hydration emits 0 updateTabSwitcherFavicons IPCs');
+  assert.equal(hCancel.timers.size, timersBeforeResolve, 'no leaked timers remain after cancel()');
+
+  // Also verify stale session (isSessionActiveForHost === false) before scheduled flush emits 0 IPCs.
+  const stalePending = [];
+  const staleIpcs = [];
+  const hStale = createBackgroundHarness({
+    tabs: [
+      { id: 1501, windowId: 1, active: true, status: 'complete', url: 'https://stale-a.test/page' },
+      { id: 1502, windowId: 1, active: false, status: 'complete', url: 'https://stale-b.test/page' }
+    ],
+    fetch: (url) => new Promise((resolve) => {
+      stalePending.push({ url: String(url), resolve });
+    }),
+    configure(chrome) {
+      const origSendMessage = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = (tabId, payload, cb) => {
+        if (payload && payload.action === 'updateTabSwitcherFavicons') {
+          staleIpcs.push({ tabId, payload });
+        }
+        origSendMessage(tabId, payload, cb);
+      };
+    }
+  });
+  await hStale.flush();
+
+  const staleTabs = Array.from(hStale.tabs.values());
+  const staleItems = hStale.run('getRecentTabsForSwitcher')(staleTabs, 1501, false);
+  hStale.run('activePanelSessionByHostTabId.set(1501, 5151)');
+  const staleHydration = hStale.run('createAsyncFaviconHydration')(staleItems, staleTabs, false, 5151);
+  staleHydration.attachHost(staleTabs[0]);
+
+  const staleTimersBefore = hStale.timers.size;
+  stalePending[0].resolve({
+    ok: true,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'image/png' : null) },
+    arrayBuffer: async () => pngBytes.buffer
+  });
+  await hStale.flush();
+  assert.equal(hStale.timers.size, staleTimersBefore + 1, 'flush timer scheduled while session is active');
+
+  // Replace the active session before the 16ms flush fires.
+  hStale.run('activePanelSessionByHostTabId.set(1501, 5152)');
+  await hStale.tick(50);
+  assert.equal(staleIpcs.length, 0, 'stale session emits 0 IPCs when flush timer fires');
+  assert.equal(hStale.timers.size, staleTimersBefore, 'no leaked timers remain after stale session flush');
 });
 
 

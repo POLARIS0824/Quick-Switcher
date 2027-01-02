@@ -1276,6 +1276,7 @@ const FAVICON_CACHE_MAX_ENTRIES = 128;
 const FAVICON_NEGATIVE_CACHE_MAX_ENTRIES = 128;
 const FAVICON_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const FAVICON_FETCH_TIMEOUT_MS = 120;
+const FAVICON_IPC_BATCH_WINDOW_MS = 16;
 const FAVICON_REMOTE_FETCH_TIMEOUT_MS = 3000;
 const FAVICON_MAX_BYTES = 256 * 1024;
 const OWN_EXTENSION_ICON_CACHE_KEY = '__quickswitch_own_extension_icon__';
@@ -1507,6 +1508,9 @@ function normalizeHttpFaviconUrl(rawUrl) {
     const parsed = new URL(raw);
     const protocol = String(parsed.protocol || '').toLowerCase();
     if (protocol !== 'http:' && protocol !== 'https:') {
+      return '';
+    }
+    if (parsed.username || parsed.password) {
       return '';
     }
     return parsed.href;
@@ -1839,17 +1843,24 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
   }
   const resolveDataUrl = async () => {
     let dataUrl = '';
+    let shouldCachePositive = true;
     if (fetchUrl) {
       const primary = await fetchFaviconResult(fetchUrl);
       dataUrl = primary.dataUrl;
       // Chrome's _favicon/ service omits Content-Type and returns a generic
       // default globe PNG (HTTP 200) when a URL is absent from the History DB.
       // When a remote tab.favIconUrl fallback is available, detect and replace
-      // that generic globe with the tab's real favicon.
-      if (dataUrl && fallbackFetchUrl && !primary.rawContentType && fetchUrl.includes('/_favicon/')) {
+      // that generic globe with the tab's real favicon. Otherwise, skip writing
+      // the generic globe to faviconDataUrlCache so it cannot poison a shared
+      // cross-origin tab.favIconUrl cache key.
+      if (dataUrl && !primary.rawContentType && fetchUrl.includes('/_favicon/')) {
         const defaultGlobe = await getDefaultServiceFaviconDataUrl();
         if (defaultGlobe && dataUrl === defaultGlobe) {
-          dataUrl = '';
+          if (fallbackFetchUrl) {
+            dataUrl = '';
+          } else {
+            shouldCachePositive = false;
+          }
         }
       }
     }
@@ -1857,7 +1868,9 @@ function fetchAndCacheFaviconDataUrl(cacheKey, fetchUrl, fallbackFetchUrl) {
       dataUrl = await fetchFaviconAsDataUrl(fallbackFetchUrl, { remote: true });
     }
     if (dataUrl) {
-      setCachedFaviconDataUrl(cacheKey, dataUrl);
+      if (shouldCachePositive) {
+        setCachedFaviconDataUrl(cacheKey, dataUrl);
+      }
     } else {
       setNegativeFaviconCacheEntry(cacheKey);
     }
@@ -1894,8 +1907,9 @@ function getSwitcherFaviconFetchTarget(tab, url) {
   if (!serviceUrl && !fallbackFetchUrl) {
     return null;
   }
+  const normalizedFavIconUrl = normalizeHttpFaviconUrl(tab && tab.favIconUrl);
   return {
-    cacheKey: fallbackFetchUrl || resolved,
+    cacheKey: fallbackFetchUrl || normalizedFavIconUrl || resolved,
     fetchUrl: serviceUrl,
     fallbackFetchUrl
   };
@@ -2023,7 +2037,16 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
 
   let mountedHostTab = null;
   let cancelled = false;
+  let remainingTargets = targetsByCacheKey.size;
+  let flushTimerId = null;
   const readyUpdates = [];
+
+  const clearFlushTimer = () => {
+    if (flushTimerId !== null) {
+      clearTimeout(flushTimerId);
+      flushTimerId = null;
+    }
+  };
 
   const isSessionActiveForHost = (hostTab) => Boolean(
     !cancelled &&
@@ -2033,42 +2056,88 @@ function createAsyncFaviconHydration(items, tabList, isIncognito, sessionId) {
     activePanelSessionByHostTabId.get(hostTab.id) === sessionId
   );
 
-  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
-    fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl).then((dataUrl) => {
-      if (cancelled || !dataUrl || !dataUrl.startsWith('data:image/')) {
-        return;
+  const flushReadyUpdates = () => {
+    clearFlushTimer();
+    if (!mountedHostTab || !isSessionActiveForHost(mountedHostTab)) {
+      readyUpdates.length = 0;
+      return;
+    }
+    if (readyUpdates.length > 0) {
+      const batch = readyUpdates.splice(0, readyUpdates.length);
+      postTabSwitcherFaviconUpdates(mountedHostTab, batch, sessionId);
+    }
+  };
+
+  const scheduleFlush = () => {
+    if (!mountedHostTab) {
+      return;
+    }
+    if (!isSessionActiveForHost(mountedHostTab)) {
+      clearFlushTimer();
+      readyUpdates.length = 0;
+      return;
+    }
+    if (!readyUpdates.length) {
+      if (remainingTargets <= 0) {
+        clearFlushTimer();
       }
-      const updates = groupItems.map((item) => ({
-        tabId: item.id,
-        url: item.url,
-        favIconUrl: dataUrl
-      }));
-      if (mountedHostTab) {
-        if (!isSessionActiveForHost(mountedHostTab)) {
+      return;
+    }
+    if (remainingTargets <= 0) {
+      flushReadyUpdates();
+      return;
+    }
+    if (flushTimerId === null) {
+      flushTimerId = setTimeout(() => {
+        flushTimerId = null;
+        flushReadyUpdates();
+      }, FAVICON_IPC_BATCH_WINDOW_MS);
+    }
+  };
+
+  targetsByCacheKey.forEach(({ target, items: groupItems }) => {
+    fetchAndCacheFaviconDataUrl(target.cacheKey, target.fetchUrl, target.fallbackFetchUrl)
+      .catch(() => '')
+      .then((dataUrl) => {
+        remainingTargets -= 1;
+        if (cancelled) {
+          clearFlushTimer();
+          readyUpdates.length = 0;
           return;
         }
-        postTabSwitcherFaviconUpdates(mountedHostTab, updates, sessionId);
-        return;
-      }
-      readyUpdates.push(...updates);
-    }).catch(() => {});
+        if (mountedHostTab && !isSessionActiveForHost(mountedHostTab)) {
+          clearFlushTimer();
+          readyUpdates.length = 0;
+          return;
+        }
+        if (dataUrl && dataUrl.startsWith('data:image/')) {
+          const updates = groupItems.map((item) => ({
+            tabId: item.id,
+            url: item.url,
+            favIconUrl: dataUrl
+          }));
+          readyUpdates.push(...updates);
+        }
+        scheduleFlush();
+      });
   });
 
   return {
     attachHost(hostTab) {
       if (!isSessionActiveForHost(hostTab)) {
+        clearFlushTimer();
         readyUpdates.length = 0;
         return;
       }
       mountedHostTab = hostTab;
       if (readyUpdates.length > 0) {
-        const batch = readyUpdates.splice(0, readyUpdates.length);
-        postTabSwitcherFaviconUpdates(mountedHostTab, batch, sessionId);
+        flushReadyUpdates();
       }
     },
     cancel() {
       cancelled = true;
       mountedHostTab = null;
+      clearFlushTimer();
       readyUpdates.length = 0;
     }
   };
