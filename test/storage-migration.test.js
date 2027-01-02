@@ -360,3 +360,235 @@ test('tab removed during async storageSet is cleaned up and not revived, and quo
   assert.equal(store['thumb:4'].dataUrl, 'data:image/webp;base64,FOUR');
 });
 
+test('hydrated closes and navigations without stored thumbnails invoke storage.session.remove 0 times', async () => {
+  const tracker = createRecentTabTracker({ limit: 40, thumbnailLimit: 12 });
+  const store = {};
+  const removeCalls = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      Object.assign(store, structuredClone(payload));
+      cb();
+    },
+    remove(keys, cb) {
+      const list = Array.isArray(keys) ? keys.slice() : [keys];
+      removeCalls.push(list);
+      list.forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area
+  });
+  await storage.ensureLoaded();
+
+  const now = Date.now();
+  for (let id = 1; id <= 40; id += 1) {
+    tracker.recordTab(tab(id), now + id);
+  }
+  for (let id = 1; id <= 20; id += 1) {
+    storage.removeTabThumbnailFromStorage(id);
+  }
+  for (let id = 21; id <= 40; id += 1) {
+    tracker.removeTab(id);
+    storage.onTabRemoved(id);
+  }
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(removeCalls.length, 0);
+});
+
+test('burst closes with stored thumbnails coalesce into a single batched storage.session.remove call', async () => {
+  const tracker = createRecentTabTracker({ limit: 40, thumbnailLimit: 12 });
+  const now = Date.now();
+  const store = {};
+  for (let id = 1; id <= 12; id += 1) {
+    store[`thumb:${id}`] = {
+      tabId: id,
+      url: tab(id).url,
+      status: 'ok',
+      dataUrl: `data:image/webp;base64,THUMB_${id}`,
+      updatedAt: now + id
+    };
+  }
+  const removeCalls = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      Object.assign(store, structuredClone(payload));
+      cb();
+    },
+    remove(keys, cb) {
+      const list = Array.isArray(keys) ? keys.slice() : [keys];
+      removeCalls.push(list);
+      list.forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area
+  });
+  await storage.ensureLoaded();
+
+  for (let id = 1; id <= 40; id += 1) {
+    tracker.recordTab(tab(id), now + id);
+  }
+  for (let id = 1; id <= 40; id += 1) {
+    tracker.removeTab(id);
+    storage.removeTabThumbnailFromStorage(id);
+  }
+  // Flush scheduled microtask batch.
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(removeCalls.length, 1);
+  assert.deepEqual(
+    removeCalls[0].slice().sort(),
+    Array.from({ length: 12 }, (_, idx) => `thumb:${idx + 1}`).sort()
+  );
+  for (let id = 1; id <= 12; id += 1) {
+    assert.equal(store[`thumb:${id}`], undefined);
+  }
+
+  // Subsequent removals for already-cleared tabs remain no-ops.
+  storage.removeTabThumbnailFromStorage(1);
+  await Promise.resolve();
+  assert.equal(removeCalls.length, 1);
+});
+
+test('pre-load close and navigation reconcile orphan thumbnails once and preserve navigated MRU entry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const now = Date.now();
+  const store = {
+    mru_stack: {
+      version: 2,
+      savedAt: now,
+      stack: [
+        { id: 1, windowId: 1, url: tab(1).url, title: tab(1).title, visitedAt: now + 1 },
+        { id: 2, windowId: 1, url: tab(2).url, title: tab(2).title, visitedAt: now + 2 },
+        { id: 3, windowId: 1, url: tab(3).url, title: tab(3).title, visitedAt: now + 3 },
+        { id: 4, windowId: 1, url: tab(4).url, title: tab(4).title, visitedAt: now + 4 }
+      ]
+    },
+    'thumb:1': { tabId: 1, url: tab(1).url, status: 'ok', dataUrl: 'data:image/webp;base64,ONE', updatedAt: now + 1 },
+    'thumb:2': { tabId: 2, url: tab(2).url, status: 'ok', dataUrl: 'data:image/webp;base64,TWO', updatedAt: now + 2 },
+    'thumb:3': { tabId: 3, url: tab(3).url, status: 'ok', dataUrl: 'data:image/webp;base64,THREE', updatedAt: now + 3 }
+  };
+  let releaseGet = null;
+  const removeCalls = [];
+  const area = {
+    get(_keys, cb) {
+      releaseGet = () => cb(structuredClone(store));
+    },
+    set(payload, cb) {
+      Object.assign(store, structuredClone(payload));
+      cb();
+    },
+    remove(keys, cb) {
+      const list = Array.isArray(keys) ? keys.slice() : [keys];
+      removeCalls.push(list);
+      list.forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const tracker = createRecentTabTracker({ limit: 10, thumbnailLimit: 12 });
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area
+  });
+
+  // Tab 1 closes before hydration.
+  storage.onTabRemoved(1);
+  // Tab 2 navigates to a new URL before hydration (thumbnail invalidated, tab remains open).
+  storage.removeTabThumbnailFromStorage(2);
+  // Tab 3 navigates AND then closes before hydration (must be deduplicated).
+  storage.removeTabThumbnailFromStorage(3);
+  storage.onTabRemoved(3);
+  // Tab 4 closes before hydration without a stored thumbnail.
+  storage.onTabRemoved(4);
+
+  assert.equal(removeCalls.length, 0, 'pre-load removals must not call storage.session.remove before hydration');
+  assert.equal(typeof releaseGet, 'function');
+
+  const loadPromise = storage.ensureLoaded();
+  releaseGet();
+  assert.equal(await loadPromise, true);
+  await Promise.resolve();
+
+  assert.equal(removeCalls.length, 1);
+  assert.deepEqual(removeCalls[0].slice().sort(), ['thumb:1', 'thumb:2', 'thumb:3']);
+  assert.equal(store['thumb:1'], undefined);
+  assert.equal(store['thumb:2'], undefined);
+  assert.equal(store['thumb:3'], undefined);
+
+  // Only closed tabs (1, 3, 4) are removed from the MRU stack; navigated tab 2 stays in MRU.
+  assert.deepEqual(tracker.getStackSnapshot().map((entry) => entry.id), [2]);
+});
+
+test('same-tick write cancels a queued microtask removal and in-flight write still purges mid-write removals', async () => {
+  const tracker = createRecentTabTracker({ limit: 10, thumbnailLimit: 12 });
+  const now = Date.now();
+  const store = {
+    'thumb:1': { tabId: 1, url: tab(1).url, status: 'ok', dataUrl: 'data:image/webp;base64,OLD_1', updatedAt: now }
+  };
+  let releaseSet = null;
+  const removeCalls = [];
+  const area = {
+    get(_keys, cb) { cb(structuredClone(store)); },
+    set(payload, cb) {
+      const finish = () => {
+        Object.assign(store, structuredClone(payload));
+        cb();
+      };
+      if (releaseSet === 'hold') {
+        releaseSet = finish;
+      } else {
+        finish();
+      }
+    },
+    remove(keys, cb) {
+      const list = Array.isArray(keys) ? keys.slice() : [keys];
+      removeCalls.push(list);
+      list.forEach((k) => delete store[k]);
+      cb();
+    }
+  };
+  const storage = createSessionStateStorage({
+    tracker,
+    getStorageArea: () => area
+  });
+  await storage.ensureLoaded();
+
+  // Queue removal for tab 1, then immediately write a fresh thumbnail on the same tick.
+  tracker.recordTab(tab(1), now + 1);
+  storage.removeTabThumbnailFromStorage(1);
+  tracker.setThumbnail(1, 'data:image/webp;base64,NEW_1', now + 2, { url: tab(1).url });
+  assert.equal(await storage.persistThumbnailsNow(), true);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(removeCalls.length, 0, 'same-tick write must cancel the queued microtask removal');
+  assert.equal(store['thumb:1'].dataUrl, 'data:image/webp;base64,NEW_1');
+
+  // Now hold an in-flight write for tab 2 (not yet in knownStoredThumbIds) and remove it mid-flight.
+  tracker.recordTab(tab(2), now + 3);
+  tracker.setThumbnail(2, 'data:image/webp;base64,TWO', now + 3, { url: tab(2).url });
+  releaseSet = 'hold';
+  const inflight = storage.persistThumbnailsNow();
+  assert.equal(typeof releaseSet, 'function');
+
+  tracker.removeTab(2);
+  storage.removeTabThumbnailFromStorage(2);
+  assert.equal(removeCalls.length, 0, 'mid-write removal for unknown key must wait for activeWriteRemovedSets cleanup');
+
+  releaseSet();
+  releaseSet = null;
+  assert.equal(await inflight, true);
+  assert.deepEqual(removeCalls, [['thumb:2']]);
+  assert.equal(store['thumb:2'], undefined);
+});
+
+
