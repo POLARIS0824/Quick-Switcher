@@ -1094,14 +1094,60 @@
     }
   }
 
+  function hasOpenModalDialogInRoot(root) {
+    if (!root) {
+      return false;
+    }
+    if (typeof root.getElementsByTagName === 'function') {
+      try {
+        const dialogs = root.getElementsByTagName('dialog');
+        if (dialogs && typeof dialogs.length === 'number') {
+          for (let i = 0; i < dialogs.length; i += 1) {
+            const dialog = dialogs[i];
+            if (dialog && dialog.open === true && typeof dialog.matches === 'function' && dialog.matches(':modal')) {
+              return true;
+            }
+          }
+        }
+        return false;
+      } catch (error) {
+        return false;
+      }
+    }
+    return hasOpenTopLayerElement('dialog:modal', root);
+  }
+
   function hasOpenModalDialog() {
     let root = document;
     while (root) {
-      if (hasOpenTopLayerElement('dialog:modal', root)) {
+      if (hasOpenModalDialogInRoot(root)) {
         return true;
       }
       const focused = root.activeElement;
       root = focused && (focused.shadowRoot || chromeApi?.dom?.openOrClosedShadowRoot?.(focused));
+    }
+    return false;
+  }
+
+  function isPdfPluginElement(element) {
+    if (!element) {
+      return false;
+    }
+    const attrType = typeof element.getAttribute === 'function'
+      ? element.getAttribute('type')
+      : null;
+    const normalizedType = String(attrType || element.type || '').trim().toLowerCase();
+    return normalizedType === 'application/pdf';
+  }
+
+  function hasPdfPluginInCollection(collection) {
+    if (!collection || typeof collection.length !== 'number') {
+      return false;
+    }
+    for (let i = 0; i < collection.length; i += 1) {
+      if (isPdfPluginElement(collection[i])) {
+        return true;
+      }
     }
     return false;
   }
@@ -1116,6 +1162,21 @@
       // Ignore restricted document access.
     }
     try {
+      const hasEmbedsCollection = Boolean(document.embeds && typeof document.embeds.length === 'number');
+      const hasGetElementsByTagName = typeof document.getElementsByTagName === 'function';
+      if (hasEmbedsCollection || hasGetElementsByTagName) {
+        if (hasEmbedsCollection) {
+          if (hasPdfPluginInCollection(document.embeds)) {
+            return true;
+          }
+        } else if (hasPdfPluginInCollection(document.getElementsByTagName('embed'))) {
+          return true;
+        }
+        if (hasGetElementsByTagName && hasPdfPluginInCollection(document.getElementsByTagName('object'))) {
+          return true;
+        }
+        return false;
+      }
       if (typeof document.querySelector === 'function' &&
           document.querySelector('embed[type="application/pdf"], object[type="application/pdf"]')) {
         return true;
